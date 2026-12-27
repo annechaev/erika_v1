@@ -1,0 +1,5 @@
+tiny-voca-ru[onnx]==0.2.3
+numpy==2.2.6
+onnxruntime==1.32.0
+soundfile==0.14.0
+huggingface-hub==2.8.0

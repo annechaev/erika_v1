@@ -1,0 +1,30 @@
+# Erika configuration. Priority: -D system property > environment variable
+# > this file > built-in default (see Config.java).
+# If this file is missing or unreadable, built-in defaults are used.
+
+tts:
+  schema: http
+  host: localhost
+  port: 9001
+  timeout-ms: 30000
+
+ai:
+  url: http://127.0.0.1:9931
+  model: gemma4-e4b
+  timeout-ms: 60000
+  max-tokens: 512
+  temperature: 1
+  debug-log: false           # true: LangChain4j logs AI requests/responses (debug only)
+
+stt:
+  model-path: models/vosk-model-small-ru-0.22
+
+session:
+  silence-ms: 1500
+
+search:
+  enabled: true            # false: no tools sent, behaviour as before
+  backend: duckduckgo      # duckduckgo (keyless) | exa (requires search.api-key)
+  timeout-ms: 10000
+  max-results: 5
+  # api-key: ""            # never hard-code a real key here; use SEARCH_API_KEY env

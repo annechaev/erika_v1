@@ -1,0 +1,25 @@
+# Только TTS-сервер. Локальная ИИ (llama-server, по умолчанию
+# http://127.0.0.1:9931, адрес задаётся в JavaFX через AI_URL / -Dai.url)
+# — отдельный процесс и в compose не входит. Порты не путать: ИИ — 9931, TTS — 9001.
+services:
+  tts:
+    build: ./python
+    ports:
+      - "9001:9001"
+    environment:
+      TTS_MODEL_DIR: /models
+      TTS_HOST: 0.0.0.0
+      TTS_PORT: "9001"
+    volumes:
+      - tts_models:/models
+    restart: unless-stopped
+    healthcheck:
+      # Протокол — NDJSON-over-TCP, HTTP-/health нет: проверяем TCP-сокет порта.
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 9001), timeout=2).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+
+volumes:
+  tts_models:
