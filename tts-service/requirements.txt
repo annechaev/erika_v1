@@ -1,4 +1,7 @@
-tiny-voca-ru[onnx]==0.2.3
+# [torch] extra: torch + safetensors + onnxruntime (нужен для stress="full":
+# omograph.onnx качается из HF, но запускается через onnxruntime).
+# torch ставится отдельно из CPU-index в Dockerfile — не тянуть CUDA-колеса.
+tiny-voca-ru[torch]==0.2.3
 numpy==2.2.6
 onnxruntime==1.32.0
 soundfile==0.14.0

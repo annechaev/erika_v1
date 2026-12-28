@@ -46,6 +46,30 @@ public final class SearchService {
     /** In-memory only (reset on restart): epoch ms until which api is bypassed. */
     private final AtomicLong browserCooldownUntil = new AtomicLong(0);
 
+    /**
+     * Announced synchronously (playback completes) before a browser search
+     * starts, so the user hears "Сейчас поищу" before the slow fetch. Default
+     * no-op: {@code SearchService} stays a pure HTTP component and tests are
+     * unaffected. Only the caller (SessionService) wires TTS/audio.
+     */
+    @FunctionalInterface
+    public interface BrowserSearchAnnouncer { void announce(); }
+
+    private volatile BrowserSearchAnnouncer browserAnnouncer = () -> {};
+
+    public void setBrowserAnnouncer(BrowserSearchAnnouncer announcer) {
+        this.browserAnnouncer = announcer == null ? () -> {} : announcer;
+    }
+
+    private void announceBrowserSearch() {
+        try {
+            browserAnnouncer.announce();
+        } catch (Exception e) {
+            // Announcing must never fail or delay the search itself.
+            System.out.println("[search] browser-search announcer failed: " + e);
+        }
+    }
+
     public SearchService() {
         this(Config.searchMode(), Config.searchBackend(), DUCKDUCKGO_HTML,
                 DUCKDUCKGO_LITE, Config.searchBrowserUrl(),
@@ -105,6 +129,7 @@ public final class SearchService {
         if (mode.equals("browser") || inCooldown) {
             String backend = "browser";
             if (inCooldown) System.out.println("[search] cooldown active, using browser");
+            announceBrowserSearch();
             try {
                 List<Result> results = searchBrowser(query);
                 logResult(backend, query, results, started);
@@ -131,6 +156,7 @@ public final class SearchService {
             if (api.status() != 200) {
                 System.out.println("[search] api (" + backend + ") returned HTTP " + api.status() + ", falling back to browser");
                 activateCooldown();
+                announceBrowserSearch();
                 try {
                     List<Result> results = searchBrowser(query);
                     logResult("browser (fallback from " + backend + ")", query, results, started);
@@ -165,6 +191,9 @@ public final class SearchService {
     /** Raw browser page text for {@code query} (no truncation), or null if unavailable. */
     public String searchBrowserText(String query) {
         if (query == null || query.isBlank()) return null;
+        // Synchronous browser path (SessionService.askAiWithBrowserContext):
+        // announce BEFORE fetching so the phrase plays first.
+        announceBrowserSearch();
         try {
             var resp = httpSendBrowser(query.trim());
             System.out.println("[search] browser POST " + browserUrl

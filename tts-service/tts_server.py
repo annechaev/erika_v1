@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-TTS-сервер Erika: tiny-voca-ru (ONNX) за NDJSON-over-TCP.
+TTS-сервер Erika: tiny-voca-ru (PyTorch CPU) за NDJSON-over-TCP.
 
 Протокол (один запрос = одна строка JSON + \\n):
   {"type":"ping"}                                            -> {"status":"ok","sample_rate":24000}
@@ -9,7 +9,7 @@ TTS-сервер Erika: tiny-voca-ru (ONNX) за NDJSON-over-TCP.
 
 Сервер — отдельный процесс (ThreadingTCPServer): рестарт Java его НЕ убивает.
 Модель загружается лениво при первом запросе (или сразу с --preload),
-синтез сериализуется локом (ONNX InferenceSession не потокобезопасна).
+синтез сериализуется локом (PyTorch CPU-модель не потокобезопасна).
 """
 import argparse
 import json
@@ -29,9 +29,9 @@ MODEL_DIR = os.environ.get("TTS_MODEL_DIR", "").strip() or None
 
 
 def _has_cached_model(cache_dir: Path) -> bool:
-    """Есть ли в HF-кэше уже скачанный model.onnx (любой snapshot)."""
+    """Есть ли в HF-кэше уже скачанный model.safetensors (любой snapshot)."""
     try:
-        return any(cache_dir.rglob("model.onnx")) if cache_dir.is_dir() else False
+        return any(cache_dir.rglob("model.safetensors")) if cache_dir.is_dir() else False
     except OSError:
         return False
 
@@ -46,24 +46,26 @@ class Synth:
         with self._lock:
             if self._synth is not None:
                 return
-            print("[TTS] Loading tiny-voca-ru (onnx)…", flush=True)
+            print("[TTS] Loading tiny-voca-ru (torch)…", flush=True)
             from tiny_voca_ru import Synthesizer
-            # Кэш в TTS_MODEL_DIR (Docker: volume /models). Если model.onnx уже
-            # есть — это cache hit, скачивание не должно начинаться.
+            # Кэш в TTS_MODEL_DIR (Docker: volume /models). Если model.safetensors
+            # уже есть — это cache hit, скачивание не должно начинаться.
             cached = bool(MODEL_DIR) and _has_cached_model(Path(MODEL_DIR))
             if cached:
                 print("[TTS] TTS model found in cache, skipping download", flush=True)
             else:
                 print("[TTS] Downloading TTS model…", flush=True)
+            # Без backend: auto-выбор — PyTorch, если torch+safetensors установлены
+            # (extra [torch]); omograph.onnx для stress="full" качается отдельно.
             self._synth = Synthesizer.from_pretrained(
-                "egnch/tiny-voca-ru", backend="onnx", cache_dir=MODEL_DIR)
+                "egnch/tiny-voca-ru", cache_dir=MODEL_DIR)
             if not cached:
                 print("[TTS] TTS model downloaded successfully", flush=True)
             print("[TTS] TTS model ready", flush=True)
             self._rate = int(getattr(self._synth, "sample_rate", SAMPLE_RATE_FALLBACK))
             print(f"[TTS] Ready, sample_rate={self._rate}", flush=True)
 
-    def synthesize(self, text, voice="F", speed=1.0, pitch_shift=0.0, stress="lite"):
+    def synthesize(self, text, voice="F", speed=1.0, pitch_shift=0.0, stress="full"):
         self.load()
         with self._lock:
             result = self._synth.synthesize(
@@ -103,7 +105,7 @@ class Handler(StreamRequestHandler):
                         voice=req.get("voice", "F"),
                         speed=req.get("speed", 1.0),
                         pitch_shift=req.get("pitch_shift", 0.0),
-                        stress=req.get("stress", "lite"),
+                        stress=req.get("stress", "full"),
                     )
                     self._send_json({"status": "ok", "bytes": len(pcm), "sample_rate": rate})
                     wfile.write(pcm)

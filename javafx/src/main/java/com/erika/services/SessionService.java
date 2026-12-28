@@ -66,6 +66,23 @@ public final class SessionService implements AutoCloseable {
         this.audio = audio;
         this.search = search;
         this.listener = listener;
+        // Synchronous: synthesis + playback of "Сейчас поищу" complete before
+        // the browser fetch starts (SearchService invokes the announcer first).
+        // TTS/audio failure is swallowed by the announcer's guard, never
+        // breaking the search. Fires only on browser paths (mode=browser,
+        // cooldown, API fallback, searchBrowserText) — never on API success.
+        search.setBrowserAnnouncer(() -> {
+            try {
+                TtsClient.AudioData synth = tts.synthesize("Сейчас поищу");
+                if (!sessionStop.get()) {
+                    audio.play(synth.pcm(), synth.sampleRate());
+                    listener.onLog("browser: 'Сейчас поищу' spoken before browser search");
+                    System.out.println("[browser] 'Сейчас поищу' spoken before browser search");
+                }
+            } catch (Exception e) {
+                System.out.println("[browser] failed to announce 'Сейчас поищу': " + e);
+            }
+        });
         // Built after listener is set: SearchTools reports "Ищу в интернете…"
         // through it; AiServices runs the tool loop internally.
         this.assistant = AiConfig.assistant(search, listener::onStatus);
@@ -221,7 +238,8 @@ public final class SessionService implements AutoCloseable {
         }
         if (sessionStop.get()) throw new InterruptedException("Session stopped");
         String prompt = "Ответь на вопрос пользователя, используя приведённые данные. "
-                + "Если данных недостаточно — скажи об этом.\n\n"
+                + "Если данных недостаточно — скажи об этом. "
+                + "Не начинай ответ вступлением о поиске: фраза «Сейчас поищу» уже произнесена отдельно.\n\n"
                 + "Вопрос пользователя: " + userText + "\n\n"
                 + "Данные из браузера:\n" + context.substring(0, Math.min(context.length(), BROWSER_MAX_CONTEXT));
         listener.onStatus("Ожидание ответа ИИ…");
