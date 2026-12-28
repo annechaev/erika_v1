@@ -48,13 +48,23 @@ public final class Config {
             case "erika.tts.timeout" -> new String[]{"tts", "timeout-ms"};
             case "erika.model.path" -> new String[]{"stt", "model-path"};
             case "erika.silence.ms" -> new String[]{"session", "silence-ms"};
+            case "search.mode" -> new String[]{"search", "mode"};
             case "search.enabled" -> new String[]{"search", "enabled"};
             case "search.backend" -> new String[]{"search", "backend"};
             case "search.timeoutMs" -> new String[]{"search", "timeout-ms"};
             case "search.maxResults" -> new String[]{"search", "max-results"};
             case "search.apiKey" -> new String[]{"search", "api-key"};
+            case "search.browserCooldownMs" -> new String[]{"search", "browser-cooldown-ms"};
             default -> null;
         };
+        if ("search.browserUrl".equals(prop)) {
+            Object search = YAML.get("search");
+            if (search instanceof Map<?, ?> s && s.get("browser") instanceof Map<?, ?> b) {
+                Object v = b.get("url");
+                return v == null ? null : String.valueOf(v).trim();
+            }
+            return null;
+        }
         if (key == null) return null;
         Object section = YAML.get(key[0]);
         if (!(section instanceof Map<?, ?> sec)) return null;
@@ -238,6 +248,18 @@ public final class Config {
         return !v.equalsIgnoreCase("false") && !v.equals("0") && !v.equalsIgnoreCase("no");
     }
 
+    /** Source of search results: "api" (existing backends, default) or "browser" (local /search server). */
+    public static String searchMode() {
+        String v = firstSet(new String[]{"search.mode"}, new String[]{"SEARCH_MODE"});
+        return v != null ? v.trim().toLowerCase() : "api";
+    }
+
+    /** Base URL of the browser search server, e.g. http://localhost:9002. */
+    public static String searchBrowserUrl() {
+        String v = firstSet(new String[]{"search.browserUrl"}, new String[]{"SEARCH_BROWSER_URL"});
+        return v != null ? v.trim().replaceAll("/+$", "") : "http://localhost:9002";
+    }
+
     /** Search backend: "duckduckgo" (keyless, default) or "exa" (needs searchApiKey()). */
     public static String searchBackend() {
         String v = firstSet(new String[]{"search.backend"}, new String[]{"SEARCH_BACKEND"});
@@ -254,6 +276,13 @@ public final class Config {
         String v = firstSet(new String[]{"search.maxResults"}, new String[]{"SEARCH_MAX_RESULTS"});
         if (v != null) { try { return Math.max(1, Math.min(20, Integer.parseInt(v.trim()))); } catch (NumberFormatException ignored) {} }
         return 5;
+    }
+
+    /** How long (ms) to use only browser after an api non-200 fallback. Default 3_600_000 (1 h). */
+    public static int searchBrowserCooldownMs() {
+        String v = firstSet(new String[]{"search.browserCooldownMs"}, new String[]{"SEARCH_BROWSER_COOLDOWN_MS"});
+        if (v != null) { try { return Math.max(0, Integer.parseInt(v.trim())); } catch (NumberFormatException ignored) {} }
+        return 3_600_000;
     }
 
     /** LangChain4j debug: log AI requests/responses. -Dai.debug-log / AI_DEBUG_LOG, YAML ai.debug-log. Default false. */

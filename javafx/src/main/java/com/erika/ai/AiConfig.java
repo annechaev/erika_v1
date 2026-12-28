@@ -65,6 +65,14 @@ public final class AiConfig {
         return builder.build();
     }
 
+    /** Assistant without tools, for answering from already-fetched browser context. */
+    public static Assistant assistantWithoutTools() {
+        return AiServices.builder(Assistant.class)
+                .chatModel(chatModel())
+                .systemMessage(SYSTEM_PROMPT)
+                .build();
+    }
+
     /** Liveness check for the startup status line: GET /health, 200 = OK. */
     public static boolean ping() {
         try {

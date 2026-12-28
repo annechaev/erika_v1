@@ -232,6 +232,7 @@ search:
 | `search.timeout-ms` | `search.timeoutMs` | `SEARCH_TIMEOUT_MS` |
 | `search.max-results` | `search.maxResults` | `SEARCH_MAX_RESULTS` |
 | `search.api-key` | `search.apiKey` | `SEARCH_API_KEY` |
+| `search.browser-cooldown-ms` | `search.browserCooldownMs` | `SEARCH_BROWSER_COOLDOWN_MS` |
 
 TTS: `tts.url` в YAML нет — `Config.ttsUrl()` собирает URL из
 `tts.schema` + `tts.host` + `tts.port` (по умолчанию
@@ -319,6 +320,42 @@ SEARCH_BACKEND=exa SEARCH_API_KEY=... mvn javafx:run
 инструменты полностью — поведение как до внедрения поиска. Остальные
 параметры (`timeout-ms`, `max-results` 1–20) — в секции `search` файла
 `application.yml` и таблице соответствий ключей выше.
+
+### Fallback на browser и cooldown
+
+В режиме `search.mode: api` каждый API-ответ логируется со статусом
+(`[search] api (duckduckgo) returned HTTP 202`). Любой не-200 статус
+(202/429/5xx и т. п.) — не пустой список, а отказ API: запрос повторяется
+через browser (`POST {search.browser.url}/search`, по умолчанию
+`http://localhost:9002/search`), и включается cooldown на
+`search.browser-cooldown-ms` (по умолчанию `3600000` = 1 час): в течение
+него все поиски идут только в browser, независимо от `search.mode`, а
+после истечения API пробуется снова. Cooldown хранится только в памяти
+(`AtomicLong` в `SearchService`) и сбрасывается при перезапуске; активация
+и истечение логируются. HTTP 200 с пустым списком результатов fallback
+не вызывает. `search.mode: browser` сразу идёт в browser и cooldown не
+затрагивает.
+
+### Тесты
+
+`SearchService` покрыт автоматическими тестами на JUnit 5
+(`javafx/src/test/java/com/erika/services/SearchServiceTest.java`):
+fallback на browser и cooldown проверяются на эмуляциях API и browser-сервера
+через JDK `HttpServer` на случайных портах — без реального DuckDuckGo, Exa
+или браузера. Сценарии: api 200 (результаты, без cooldown), api 202/429/500
+(fallback + cooldown, следующий поиск — сразу в browser), api 200 с пустым
+списком (без fallback), `mode: browser` (сразу browser, cooldown не трогается),
+истечение cooldown (api пробуется снова). Тестируемость обеспечена
+конструктором `SearchService(mode, backend, apiUrl, apiLiteUrl, browserUrl,
+cooldownMs, maxResults, timeoutMs)`; конструктор по умолчанию читает `Config`
+как раньше.
+
+Запуск:
+
+```powershell
+cd javafx
+mvn -q test
+```
 
 ## Исходники
 

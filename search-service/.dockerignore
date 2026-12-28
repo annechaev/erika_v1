@@ -1,0 +1,12 @@
+venv/
+.venv/
+__pycache__/
+*.pyc
+.git/
+.idea/
+.vscode/
+# Локальные кэши моделей — в образе их нет, модель качается в volume.
+.cache/
+hf_cache/
+models/
+*.log

@@ -50,21 +50,26 @@ public final class App extends Application {
         root.setPadding(new Insets(16));
         stage.setTitle("Erika — voice assistant (MVP)");
         stage.setScene(new Scene(root, 520, 460));
+        stage.setOnCloseRequest(e -> { session.stop(); session.close(); Platform.exit(); });
         stage.show();
 
-        Runtime.getRuntime().addShutdownHook(new Thread(session::close));
-        new Thread(() -> {
+        Runtime.getRuntime().addShutdownHook(new Thread(session::close)); // Ctrl+C / kill
+        Thread ttsPing = new Thread(() -> {
             boolean ok = tts.ping();
             Platform.runLater(() -> ttsStatus.setText(ok
                     ? "TTS: connected (" + Config.ttsHost() + ":" + Config.ttsPort() + ")"
                     : "TTS: server unavailable — start it with `docker compose up --build` (or python ../python/tts_server.py), address: " + Config.ttsUrl()));
-        }, "tts-ping").start();
-        new Thread(() -> {
+        }, "tts-ping");
+        ttsPing.setDaemon(true);
+        ttsPing.start();
+        Thread aiPing = new Thread(() -> {
             boolean ok = AiConfig.ping();
             Platform.runLater(() -> aiStatus.setText(ok
                     ? "AI (local): connected (" + Config.aiUrl() + ")"
                     : "AI (local): server unavailable — address: " + Config.aiUrl()));
-        }, "ai-ping").start();
+        }, "ai-ping");
+        aiPing.setDaemon(true);
+        aiPing.start();
         if (!Config.modelExists()) {
             log.appendText("Vosk model not found: " + Config.modelPath() + "\nRun scripts\\download-model.ps1\n");
         }

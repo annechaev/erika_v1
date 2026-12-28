@@ -14,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Keyless web search for the {@code web_search} tool. Default backend is
@@ -34,41 +35,173 @@ public final class SearchService {
     private static final String EXA_SEARCH = "https://api.exa.ai/search";
 
     private final HttpClient http;
+    private final String mode;
+    private final String backend;
+    private final String apiUrl;
+    private final String apiLiteUrl;
+    private final String browserUrl;
+    private final long cooldownMs;
+    private final int maxResults;
+    private final int timeoutMs;
+    /** In-memory only (reset on restart): epoch ms until which api is bypassed. */
+    private final AtomicLong browserCooldownUntil = new AtomicLong(0);
 
     public SearchService() {
+        this(Config.searchMode(), Config.searchBackend(), DUCKDUCKGO_HTML,
+                DUCKDUCKGO_LITE, Config.searchBrowserUrl(),
+                Config.searchBrowserCooldownMs(), Config.searchMaxResults(),
+                Config.searchTimeoutMs());
+    }
+
+    /** Test constructor: explicit endpoints/mode instead of reading Config. */
+    public SearchService(String mode, String backend, String apiUrl, String apiLiteUrl,
+                         String browserUrl, long cooldownMs, int maxResults, int timeoutMs) {
+        this.mode = mode == null ? "api" : mode;
+        this.backend = backend == null ? "duckduckgo" : backend;
+        this.apiUrl = apiUrl;
+        this.apiLiteUrl = apiLiteUrl;
+        this.browserUrl = browserUrl;
+        this.cooldownMs = Math.max(0, cooldownMs);
+        this.maxResults = Math.max(1, maxResults);
+        this.timeoutMs = Math.max(1, timeoutMs);
         this.http = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(Config.searchTimeoutMs()))
+                .connectTimeout(Duration.ofMillis(this.timeoutMs))
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .build();
     }
 
-    /** Search, returning at most {@code Config.searchMaxResults()} results. Never throws. */
+    /** Test visibility: whether the api->browser cooldown is currently active. */
+    public boolean isInCooldown() {
+        return browserCooldownUntil.get() > System.currentTimeMillis();
+    }
+
+    /** Activate cooldown idempotently: only the first activation logs; concurrent triggers keep the later expiry. */
+    private void activateCooldown() {
+        long now = System.currentTimeMillis();
+        long until = now + cooldownMs;
+        long prev = browserCooldownUntil.getAndUpdate(cur -> Math.max(cur, until));
+        if (prev <= now) {
+            System.out.println("[search] browser cooldown activated until " + until
+                    + " (" + cooldownMs + " ms, in-memory only)");
+        }
+    }
+
+    private boolean expireCooldownIfNeeded() {
+        long until = browserCooldownUntil.get();
+        if (until > 0 && System.currentTimeMillis() >= until) {
+            if (browserCooldownUntil.compareAndSet(until, 0)) {
+                System.out.println("[search] browser cooldown expired, api available again");
+            }
+            return false;
+        }
+        return until > 0;
+    }
+
+    /** Search, returning at most {@code maxResults} results. Never throws. */
     public List<Result> search(String query) {
         if (query == null || query.isBlank()) return List.of();
-        String backend = Config.searchBackend();
         long started = System.currentTimeMillis();
+        boolean inCooldown = expireCooldownIfNeeded();
+        if (mode.equals("browser") || inCooldown) {
+            String backend = "browser";
+            if (inCooldown) System.out.println("[search] cooldown active, using browser");
+            try {
+                List<Result> results = searchBrowser(query);
+                logResult(backend, query, results, started);
+                return results;
+            } catch (HttpTimeoutException | ConnectException e) {
+                System.out.println("[search] backend=browser unavailable (timeout/connect): " + e.getMessage());
+                return List.of();
+            } catch (IOException e) {
+                System.out.println("[search] backend=browser request failed: " + e.getMessage());
+                return List.of();
+            } catch (Exception e) {
+                System.out.println("[search] backend=browser failed: " + e);
+                return List.of();
+            }
+        }
+        // api mode, no cooldown: non-200 -> fallback to browser + cooldown. 200 (even empty) -> no fallback.
+        String backend = this.backend;
         try {
-            List<Result> results = switch (backend) {
+            ApiResult api = switch (backend) {
                 case "exa" -> searchExa(query);
                 default -> searchDuckDuckGo(query);
             };
-            System.out.println("[search] backend=" + backend
-                    + ", query length=" + query.trim().length()
-                    + ", results=" + results.size()
-                    + ", elapsed=" + (System.currentTimeMillis() - started) + " ms");
-            return results;
+            System.out.println("[search] api (" + backend + ") returned HTTP " + api.status());
+            if (api.status() != 200) {
+                System.out.println("[search] api (" + backend + ") returned HTTP " + api.status() + ", falling back to browser");
+                activateCooldown();
+                try {
+                    List<Result> results = searchBrowser(query);
+                    logResult("browser (fallback from " + backend + ")", query, results, started);
+                    return results;
+                } catch (Exception e) {
+                    System.out.println("[search] backend=browser (fallback) failed: " + e);
+                    return List.of();
+                }
+            }
+            logResult(backend, query, api.results(), started);
+            return api.results();
         } catch (HttpTimeoutException | ConnectException e) {
-            System.out.println("[search] backend=" + backend + " unavailable (timeout/connect): "
-                    + e.getMessage() + ", elapsed=" + (System.currentTimeMillis() - started) + " ms");
+            System.out.println("[search] backend=" + backend + " unavailable (timeout/connect): " + e.getMessage());
             return List.of();
         } catch (IOException e) {
-            System.out.println("[search] backend=" + backend + " request failed: "
-                    + e.getMessage() + ", elapsed=" + (System.currentTimeMillis() - started) + " ms");
+            System.out.println("[search] backend=" + backend + " request failed: " + e.getMessage());
             return List.of();
         } catch (Exception e) {
             System.out.println("[search] backend=" + backend + " failed: " + e);
             return List.of();
         }
+    }
+
+    private void logResult(String backend, String query, List<Result> results, long started) {
+        System.out.println("[search] backend=" + backend + ", query length=" + query.trim().length()
+                + ", results=" + results.size() + ", elapsed=" + (System.currentTimeMillis() - started) + " ms");
+    }
+
+    /** API outcome: HTTP status + parsed results (results only meaningful on 200). */
+    private record ApiResult(int status, List<Result> results) {}
+
+    /** Raw browser page text for {@code query} (no truncation), or null if unavailable. */
+    public String searchBrowserText(String query) {
+        if (query == null || query.isBlank()) return null;
+        try {
+            var resp = httpSendBrowser(query.trim());
+            System.out.println("[search] browser POST " + browserUrl
+                    + "/search status=" + resp.statusCode());
+            if (resp.statusCode() != 200) {
+                System.out.println("[search] browser server error HTTP " + resp.statusCode()
+                        + ": " + truncate(resp.body() == null ? "" : resp.body(), 200));
+                return null;
+            }
+            String html = extractStringValue(resp.body(), 0, "html");
+            if (html == null) {
+                System.out.println("[search] browser response has no \"html\" field");
+                return null;
+            }
+            return org.jsoup.Jsoup.parse(html).text().replaceAll("\\s+", " ").trim();
+        } catch (HttpTimeoutException e) {
+            System.out.println("[search] browser request timed out after " + timeoutMs + " ms");
+            return null;
+        } catch (ConnectException e) {
+            System.out.println("[search] browser server unavailable at " + browserUrl + ": " + e.getMessage());
+            return null;
+        } catch (Exception e) {
+            System.out.println("[search] browser text failed: " + e);
+            return null;
+        }
+    }
+
+    private java.net.http.HttpResponse<String> httpSendBrowser(String q) throws IOException, InterruptedException {
+        String url = browserUrl + "/search";
+        String body = "{\"query\":" + com.erika.clients.TtsClient.json(q) + "}";
+        System.out.println("[search] POST " + url + " Content-Type: application/json; charset=UTF-8");
+        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofMillis(timeoutMs))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     /** Render results as plain text for a {@code "tool"} role message. */
@@ -83,24 +216,36 @@ public final class SearchService {
         return sb.toString();
     }
 
-    // ---- DuckDuckGo (keyless) ----
-
-    private List<Result> searchDuckDuckGo(String query) throws IOException, InterruptedException {
-        String encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8);
-        String body = get(DUCKDUCKGO_HTML + "?q=" + encoded);
-        List<Result> results = parseDuckDuckGoHtml(body);
-        if (results.isEmpty()) {
-            // Fallback: the lite interface, if the HTML endpoint is blocked/empty.
-            String lite = get(DUCKDUCKGO_LITE + "?q=" + encoded);
-            results = parseDuckDuckGoLite(lite);
-        }
-        return results;
+    /** Browser mode: POST {url}/search, return the page's plain text as a single Result. */
+    private List<Result> searchBrowser(String query) throws IOException, InterruptedException {
+        HttpResponse<String> resp = httpSendBrowser(query.trim());
+        if (resp.statusCode() != 200) throw new IOException("browser server returned HTTP " + resp.statusCode());
+        String html = extractStringValue(resp.body(), 0, "html");
+        String text = html == null ? "" : org.jsoup.Jsoup.parse(html).text().replaceAll("\\s+", " ").trim();
+        return text.isBlank() ? List.of() : List.of(new Result(query.trim(), truncate(text, 3000), ""));
     }
 
-    private static List<Result> parseDuckDuckGoHtml(String html) {
+    // ---- DuckDuckGo (keyless) ----
+
+    private ApiResult searchDuckDuckGo(String query) throws IOException, InterruptedException {
+        String encoded = URLEncoder.encode(query.trim(), StandardCharsets.UTF_8);
+        HttpResponse<String> resp = get(apiUrl + "?q=" + encoded);
+        if (resp.statusCode() != 200) return new ApiResult(resp.statusCode(), List.of());
+        List<Result> results = parseDuckDuckGoHtml(resp.body());
+        if (results.isEmpty()) {
+            // Fallback: the lite interface, if the HTML endpoint is blocked/empty.
+            // A 200 here is still an API success (even if empty) -> no browser fallback.
+            HttpResponse<String> lite = get(apiLiteUrl + "?q=" + encoded);
+            if (lite.statusCode() != 200) return new ApiResult(lite.statusCode(), List.of());
+            results = parseDuckDuckGoLite(lite.body());
+        }
+        return new ApiResult(200, results);
+    }
+
+    private List<Result> parseDuckDuckGoHtml(String html) {
         List<Result> out = new ArrayList<>();
         int pos = 0;
-        while (out.size() < Config.searchMaxResults()) {
+        while (out.size() < maxResults) {
             int anchor = html.indexOf("class=\"result__a\"", pos);
             if (anchor < 0) break;
             String href = attributeValue(html, anchor, "href");
@@ -122,10 +267,10 @@ public final class SearchService {
         return out;
     }
 
-    private static List<Result> parseDuckDuckGoLite(String html) {
+    private List<Result> parseDuckDuckGoLite(String html) {
         List<Result> out = new ArrayList<>();
         int pos = 0;
-        while (out.size() < Config.searchMaxResults()) {
+        while (out.size() < maxResults) {
             int anchor = html.indexOf("class=\"result-link\"", pos);
             if (anchor < 0) break;
             String href = attributeValue(html, anchor, "href");
@@ -147,35 +292,34 @@ public final class SearchService {
 
     // ---- Exa (API key via SEARCH_API_KEY) ----
 
-    private List<Result> searchExa(String query) throws IOException, InterruptedException {
+    private ApiResult searchExa(String query) throws IOException, InterruptedException {
         String apiKey = Config.searchApiKey();
         if (apiKey == null) {
+            // Not an HTTP response: no status, no browser fallback / cooldown.
             System.out.println("[search] backend=exa requires SEARCH_API_KEY; skipping");
-            return List.of();
+            return new ApiResult(200, List.of());
         }
         String body = "{\"query\":" + com.erika.clients.TtsClient.json(query.trim())
-                + ",\"numResults\":" + Config.searchMaxResults() + "}";
+                + ",\"numResults\":" + maxResults + "}";
         HttpRequest req = HttpRequest.newBuilder(URI.create(EXA_SEARCH))
-                .timeout(Duration.ofMillis(Config.searchTimeoutMs()))
-                .header("Content-Type", "application/json")
+                .timeout(Duration.ofMillis(timeoutMs))
+                .header("Content-Type", "application/json; charset=UTF-8")
                 .header("x-api-key", apiKey)
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
         HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (resp.statusCode() != 200) {
-            throw new IOException("Exa returned HTTP " + resp.statusCode());
-        }
-        return parseExa(resp.body());
+        if (resp.statusCode() != 200) return new ApiResult(resp.statusCode(), List.of());
+        return new ApiResult(200, parseExa(resp.body()));
     }
 
-    private static List<Result> parseExa(String json) {
+    private List<Result> parseExa(String json) {
         List<Result> out = new ArrayList<>();
         int key = json.indexOf("\"results\"");
         if (key < 0) return out;
         int bracket = json.indexOf('[', key);
         if (bracket < 0) return out;
         int i = bracket + 1;
-        while (out.size() < Config.searchMaxResults() && i < json.length()) {
+        while (out.size() < maxResults && i < json.length()) {
             while (i < json.length() && json.charAt(i) != '{' && json.charAt(i) != ']') i++;
             if (i >= json.length() || json.charAt(i) == ']') break;
             int end = matchingBrace(json, i);
@@ -193,15 +337,13 @@ public final class SearchService {
 
     // ---- helpers ----
 
-    private String get(String url) throws IOException, InterruptedException {
+    private HttpResponse<String> get(String url) throws IOException, InterruptedException {
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
-                .timeout(Duration.ofMillis(Config.searchTimeoutMs()))
+                .timeout(Duration.ofMillis(timeoutMs))
                 .header("User-Agent", "Mozilla/5.0 (Erika voice assistant)")
                 .GET()
                 .build();
-        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-        if (resp.statusCode() != 200) throw new IOException("search endpoint returned HTTP " + resp.statusCode());
-        return resp.body();
+        return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     /** Extract {@code attr="..."} starting the search at {@code from}. */

@@ -43,7 +43,13 @@ public final class MicrophoneCapture implements AutoCloseable {
     private AudioFormat inFormat;   // format actually read from the line
     private Converter converter;    // null when inFormat == target format
 
-    public void stop() { stopRequested = true; }
+    public void stop() {
+        stopRequested = true;
+        // Unblock a blocked line.read() so the stream loop exits and its
+        // finally closes the line; stop() alone would leave it waiting.
+        TargetDataLine l = line;
+        if (l != null) { try { l.stop(); } catch (RuntimeException ignored) { } }
+    }
 
     /**
      * Reads the microphone in chunks and immediately passes a copy of each

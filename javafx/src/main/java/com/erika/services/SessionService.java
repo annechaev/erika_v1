@@ -75,7 +75,9 @@ public final class SessionService implements AutoCloseable {
     /** Start a session; returns false if one is already running. */
     public boolean start() {
         if (!active.compareAndSet(false, true)) return false;
-        new Thread(this::runSession, "voice-pipeline").start();
+        Thread t = new Thread(this::runSession, "voice-pipeline");
+        t.setDaemon(true); // JVM must exit even if this thread is stuck in I/O
+        t.start();
         return true;
     }
 
@@ -156,8 +158,14 @@ public final class SessionService implements AutoCloseable {
 
     /** Ask the AI via LangChain4j {@code AiServices}; the tool loop
      *  (model -> {@code @Tool} -> model) runs inside LangChain4j. */
+    private static final int BROWSER_MIN_TEXT = 50;
+    private static final int BROWSER_MAX_CONTEXT = 4000;
+
     private String askAi(String userText) throws Exception {
         if (sessionStop.get()) throw new InterruptedException("Session stopped");
+        if (Config.searchMode().equals("browser") && Config.searchEnabled()) {
+            return askAiWithBrowserContext(userText);
+        }
         listener.onStatus("Ожидание ответа ИИ…");
         String answer = assistant.chat(userText);
         if (sessionStop.get()) throw new InterruptedException("Session stopped");
@@ -165,6 +173,92 @@ public final class SessionService implements AutoCloseable {
             throw new IllegalStateException("AI server returned an empty response");
         }
         return answer.trim();
+    }
+
+    /** Browser mode: first ask the model if a web search is needed. Only on
+     *  need_search=true, fetch page text for the model's query, then answer from it. */
+    private String askAiWithBrowserContext(String userText) throws Exception {
+        if (sessionStop.get()) throw new InterruptedException("Session stopped");
+        String decision;
+        try {
+            listener.onStatus("Ожидание ответа ИИ…");
+            decision = AiConfig.assistantWithoutTools().chat(
+                    "Определи, нужен ли поиск в интернете для ответа на вопрос. "
+                    + "Ответь ТОЛЬКО JSON, без пояснений: "
+                    + "{\"need_search\": true, \"query\": \"краткий поисковый запрос\"} "
+                    + "или {\"need_search\": false}.\nВопрос: " + userText);
+        } catch (Exception e) {
+            // Gate failed: answer directly, do not call the browser.
+            System.out.println("[browser] need_search gate failed: " + e);
+            decision = null;
+        }
+        boolean needSearch = decision != null && decision.contains("\"need_search\"")
+                && !decision.contains("\"need_search\": false") && !decision.contains("\"need_search\":false")
+                && decision.contains("true");
+        if (!needSearch) {
+            System.out.println("[browser] need_search=false, skipping browser");
+            listener.onStatus("Ожидание ответа ИИ…");
+            String answer = assistantWithoutToolsChat(userText);
+            if (answer == null || answer.isBlank()) {
+                throw new IllegalStateException("AI server returned an empty response");
+            }
+            return answer.trim();
+        }
+        String query = extractJsonString(decision, "query");
+        if (query == null || query.isBlank()) query = userText;
+        System.out.println("[browser] need_search=true, query=\"" + query + "\"");
+        if (sessionStop.get()) throw new InterruptedException("Session stopped");
+        listener.onStatus("Ищу в интернете…");
+        String context = search.searchBrowserText(query);
+        if (context == null || context.length() < BROWSER_MIN_TEXT) {
+            listener.onStatus("Не удалось получить данные из браузера, попробуйте позже");
+            return "Не удалось получить данные из браузера. Попробуйте ещё раз позже.";
+        }
+        if (sessionStop.get()) throw new InterruptedException("Session stopped");
+        String prompt = "Ответь на вопрос пользователя, используя приведённые данные. "
+                + "Если данных недостаточно — скажи об этом.\n\n"
+                + "Вопрос пользователя: " + userText + "\n\n"
+                + "Данные из браузера:\n" + context.substring(0, Math.min(context.length(), BROWSER_MAX_CONTEXT));
+        listener.onStatus("Ожидание ответа ИИ…");
+        String answer;
+        try {
+            answer = AiConfig.assistantWithoutTools().chat(prompt);
+        } catch (Exception e) {
+            System.out.println("[browser] model call failed: " + e);
+            return "Не удалось получить ответ от модели. Попробуйте ещё раз.";
+        }
+        if (answer == null || answer.isBlank()) {
+            return "Не удалось получить ответ от модели. Попробуйте ещё раз.";
+        }
+        return answer.trim();
+    }
+
+    private String assistantWithoutToolsChat(String prompt) {
+        try { return AiConfig.assistantWithoutTools().chat(prompt); }
+        catch (Exception e) {
+            System.out.println("[browser] model call failed: " + e);
+            return null;
+        }
+    }
+
+    /** Extract a JSON string field value, e.g. "query", from raw model output; null if absent. */
+    private static String extractJsonString(String json, String key) {
+        if (json == null) return null;
+        int k = json.indexOf("\"" + key + "\"");
+        if (k < 0) return null;
+        int colon = json.indexOf(':', k + key.length() + 2);
+        if (colon < 0) return null;
+        int i = colon + 1;
+        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
+        if (i >= json.length() || json.charAt(i) != '"') return null;
+        StringBuilder sb = new StringBuilder();
+        for (i++; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (c == '"') return sb.toString();
+            if (c == '\\' && i + 1 < json.length()) { i++; sb.append(json.charAt(i)); }
+            else sb.append(c);
+        }
+        return null;
     }
 
     /**
@@ -235,5 +329,9 @@ public final class SessionService implements AutoCloseable {
     }
 
     @Override
-    public void close() { stt.close(); }
+    public void close() {
+        try { if (active.get()) stop(); } // stops capture, timers, playback, interrupts the loop
+        catch (RuntimeException ignored) { } // shutdown hook: JavaFX toolkit may already be down
+        stt.close();
+    }
 }
