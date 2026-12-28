@@ -18,6 +18,10 @@ ai:
 
 stt:
   model-path: models/vosk-model-small-ru-0.22
+  engine: sado            # vosk (in-process) | sado (remote sidecar, see docker-compose.yml)
+  sado-url: http://localhost:7272
+  sado-lang: ru
+  # sado-api-key: ""       # only if the sidecar runs with SADO_API_KEYS; prefer SADO_API_KEY env
 
 session:
   silence-ms: 1500

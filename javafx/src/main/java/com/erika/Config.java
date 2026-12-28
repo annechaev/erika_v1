@@ -47,6 +47,10 @@ public final class Config {
             case "tts.port", "erika.tts.port" -> new String[]{"tts", "port"};
             case "erika.tts.timeout" -> new String[]{"tts", "timeout-ms"};
             case "erika.model.path" -> new String[]{"stt", "model-path"};
+            case "stt.engine" -> new String[]{"stt", "engine"};
+            case "stt.sado-url" -> new String[]{"stt", "sado-url"};
+            case "stt.sado-lang" -> new String[]{"stt", "sado-lang"};
+            case "stt.sado-api-key" -> new String[]{"stt", "sado-api-key"};
             case "erika.silence.ms" -> new String[]{"session", "silence-ms"};
             case "search.mode" -> new String[]{"search", "mode"};
             case "search.enabled" -> new String[]{"search", "enabled"};
@@ -295,6 +299,25 @@ public final class Config {
     /** API key for keyed backends (Exa), via -Dsearch.apiKey / SEARCH_API_KEY only. Never log it. Default null. */
     public static String searchApiKey() {
         String v = firstSet(new String[]{"search.apiKey"}, new String[]{"SEARCH_API_KEY"});
+        return v != null && !v.isBlank() ? v : null;
+    }
+
+    /** STT engine: "vosk" (default) or "sado". -Dstt.engine / STT_ENGINE / YAML stt.engine. */
+    public static String sttEngine() {
+        return str("stt.engine", "STT_ENGINE", "vosk").trim().toLowerCase();
+    }
+
+    /** Sado sidecar base URL, e.g. http://localhost:7272 (WebSocket /v1/stream is appended). */
+    public static String sadoUrl() {
+        return str("stt.sado-url", "SADO_URL", "http://localhost:7272").replaceAll("/+$", "");
+    }
+
+    /** Sado language code for streaming, default "ru". */
+    public static String sadoLang() { return str("stt.sado-lang", "SADO_LANG", "ru").trim().toLowerCase(); }
+
+    /** Sado API key, only if the server was started with SADO_API_KEYS. Never log it. */
+    public static String sadoApiKey() {
+        String v = firstSet(new String[]{"stt.sado-api-key"}, new String[]{"SADO_API_KEY"});
         return v != null && !v.isBlank() ? v : null;
     }
 

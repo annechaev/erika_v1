@@ -48,5 +48,27 @@ services:
 
   
 
+  sado-stt:
+    # Optional streaming STT sidecar (CPU only, no GPU). The image auto-downloads
+    # the requested language models into the volume on first start.
+    image: ghcr.io/javohir-a/sado
+    container_name: erika-sado-stt
+    ports:
+      - "127.0.0.1:7272:7272"
+    environment:
+      SADO_LANGS: "uz,ru,en"
+      SADO_MODELS: /models
+      # SADO_API_KEYS: "change-me"   # uncomment to require Authorization: Bearer
+    volumes:
+      - sado_models:/models
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:7272/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
 volumes:
   tts_models:
+  sado_models:

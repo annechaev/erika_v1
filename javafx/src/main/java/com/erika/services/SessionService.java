@@ -2,6 +2,7 @@ package com.erika.services;
 
 import com.erika.Config;
 import com.erika.audio.MicrophoneCapture;
+import com.erika.stt.StreamingRecognizer;
 import com.erika.ai.AiConfig;
 import com.erika.ai.Assistant;
 import com.erika.clients.TtsClient;
@@ -69,6 +70,10 @@ public final class SessionService implements AutoCloseable {
         // through it; AiServices runs the tool loop internally.
         this.assistant = AiConfig.assistant(search, listener::onStatus);
     }
+
+    public com.erika.stt.SttEngine sttEngine() { return stt.engine(); }
+
+    public void setSttEngine(com.erika.stt.SttEngine engine) { stt.setEngine(engine); }
 
     public boolean isActive() { return active.get(); }
 
@@ -271,10 +276,10 @@ public final class SessionService implements AutoCloseable {
         listener.onLiveText("");
         cancelSilenceTimer();
         heardSpeech.set(false);
-        SttService.StreamingRecognizer session = null;
+        StreamingRecognizer session = null;
         try {
             session = stt.newRecognizer();
-            final SttService.StreamingRecognizer current = session;
+            final StreamingRecognizer current = session;
             MicrophoneCapture cap = audio.newCapture();
             // rmsSilenceBreak=false: the utterance ends by word-silence VAD
             // (resetSilenceTimer below -> capture.stop()), not by RMS silence.

@@ -1,6 +1,9 @@
 package com.erika.services;
 
 import com.erika.Config;
+import com.erika.stt.SadoClient;
+import com.erika.stt.SttEngine;
+import com.erika.stt.StreamingRecognizer;
 import org.vosk.Model;
 import org.vosk.Recognizer;
 
@@ -13,14 +16,34 @@ import java.nio.file.Path;
 import java.util.function.Consumer;
 
 /**
- * Lazy loading of Vosk small (200–300 MB RAM): the model is created on the
- * first recognition and released in {@link #close()}. A separate Recognizer
- * per request — thread safety and a clean context.
+ * STT dispatch: Vosk (lazy in-process model) or Sado (remote sidecar over
+ * WebSocket). The selected engine can be changed at runtime via
+ * {@link #setEngine(SttEngine)} — Vosk is only loaded when first used.
  */
 public final class SttService implements AutoCloseable {
-    private Model model; // lazy, synchronized
+    private volatile SttEngine engine = initialEngine();
+    private Model model; // lazy, synchronized (Vosk only)
+
+    private static SttEngine initialEngine() {
+        try {
+            return SttEngine.valueOf(Config.sttEngine());
+        } catch (IllegalArgumentException e) {
+            System.out.println("[STT] unknown stt.engine '" + Config.sttEngine() + "' — falling back to vosk");
+            return SttEngine.vosk;
+        }
+    }
+
+    public SttEngine engine() { return engine; }
+
+    public void setEngine(SttEngine engine) {
+        if (engine != null && engine != this.engine) {
+            this.engine = engine;
+            System.out.println("[STT] engine switched to " + engine);
+        }
+    }
 
     public synchronized void ensureLoaded() throws Exception {
+        if (engine == SttEngine.sado) return; // no local model; connectivity checked at connect
         if (model != null) return;
         Path path = Config.modelPath();
         if (!Config.modelExists()) {
@@ -38,18 +61,21 @@ public final class SttService implements AutoCloseable {
      * are fed as they arrive, hypotheses come via {@link Consumer}.
      */
     public StreamingRecognizer newRecognizer() throws Exception {
+        if (engine == SttEngine.sado) {
+            return SadoClient.connect();
+        }
         synchronized (this) {
             ensureLoaded();
-            return new StreamingRecognizer(new Recognizer(model, Config.SAMPLE_RATE));
+            return new StreamingRecognizerImpl(new Recognizer(model, Config.SAMPLE_RATE));
         }
     }
 
-    /** One live session: chunk -> hypothesis; {@link #finish()} -> final text. */
-    public final class StreamingRecognizer implements AutoCloseable {
+    /** One live Vosk session: chunk -> hypothesis; {@link #finish()} -> final text. */
+    public final class StreamingRecognizerImpl implements StreamingRecognizer {
         private final Recognizer rec;
         private String lastPartial = "";
 
-        private StreamingRecognizer(Recognizer rec) { this.rec = rec; }
+        private StreamingRecognizerImpl(Recognizer rec) { this.rec = rec; }
 
         /** Feeds a chunk and, if the hypothesis changed and is non-empty, reports it via {@code onPartial}. */
         public void accept(byte[] chunk, Consumer<String> onPartial) {

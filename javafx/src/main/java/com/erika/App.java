@@ -3,11 +3,14 @@ package com.erika;
 import com.erika.ai.AiConfig;
 import com.erika.services.SessionService;
 import com.erika.services.TtsService;
+import com.erika.stt.SadoClient;
+import com.erika.stt.SttEngine;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextArea;
 import javafx.scene.layout.VBox;
@@ -33,9 +36,11 @@ public final class App extends Application {
     private Label status = new Label("Готово");
     private Label aiStatus = new Label("AI (local): checking…");
     private Label ttsStatus = new Label("TTS: checking…");
+    private Label sadoStatus = new Label("Sado: checking…");
     private Label live = new Label("");
     private TextArea log = new TextArea();
     private Button talkBtn = new Button("Говорить");
+    private final ComboBox<SttEngine> engineBox = new ComboBox<>();
 
     @Override
     public void start(Stage stage) {
@@ -46,7 +51,10 @@ public final class App extends Application {
         log.setEditable(false);
         log.setPrefRowCount(12);
 
-        VBox root = new VBox(10, status, aiStatus, ttsStatus, talkBtn, live, log);
+        engineBox.getItems().setAll(SttEngine.values());
+        engineBox.setValue(session.sttEngine());
+        engineBox.setOnAction(e -> session.setSttEngine(engineBox.getValue()));
+        VBox root = new VBox(10, status, aiStatus, ttsStatus, sadoStatus, engineBox, talkBtn, live, log);
         root.setPadding(new Insets(16));
         stage.setTitle("Erika — voice assistant (MVP)");
         stage.setScene(new Scene(root, 520, 460));
@@ -70,7 +78,15 @@ public final class App extends Application {
         }, "ai-ping");
         aiPing.setDaemon(true);
         aiPing.start();
-        if (!Config.modelExists()) {
+        Thread sadoPing = new Thread(() -> {
+            boolean ok = SadoClient.ping();
+            Platform.runLater(() -> sadoStatus.setText(ok
+                    ? "Sado: connected (" + Config.sadoUrl() + ")"
+                    : "Sado: server unavailable — start it with `docker compose up -d sado-stt`, address: " + Config.sadoUrl()));
+        }, "sado-ping");
+        sadoPing.setDaemon(true);
+        sadoPing.start();
+        if (session.sttEngine() == SttEngine.vosk && !Config.modelExists()) {
             log.appendText("Vosk model not found: " + Config.modelPath() + "\nRun scripts\\download-model.ps1\n");
         }
     }
