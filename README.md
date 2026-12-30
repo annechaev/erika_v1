@@ -1,11 +1,11 @@
 # Erika Voice Assistant — MVP
 
-Русский голосовой ассистент: микрофон → **Vosk** (потоково, в JavaFX,
-`vosk-model-small-ru-0.22`) → **локальная ИИ (llama.cpp `llama-server`, Gemma 4 E4B QAT)**
+Русский голосовой ассистент: микрофон → **Sado STT** (потоково, WebSocket,
+`127.0.0.1:7272`, языки `uz,ru,en`) → **локальная ИИ (llama.cpp `llama-server`, Gemma 4 E4B QAT)**
 @ `127.0.0.1:9931` (принимает текст) → **tiny-voca-ru** (Python, ONNX) @ `localhost:9001`
 → воспроизведение.
 
-Точка передачи в ИИ — только финальная фраза Vosk (`session.finish()`):
+Точка передачи в ИИ — только финальная фраза Sado (`session.finish()`):
 частичные гипотезы и аудио/поток в ИИ не уходят. ИИ вызывается по HTTP
 (OpenAI-совместимый `POST /v1/chat/completions`, проверка — `GET /health`);
 ответ — `choices[0].message.content` (поле `reasoning_content`, если сервер
@@ -28,10 +28,8 @@ TTS — **9001**.
 .
 ├── javafx/               # Java / JavaFX подпроект (Maven)
 │   ├── pom.xml
-│   ├── src/              # исходники Java
-│   │   └── main/resources/application.yml  # конфигурация (YAML, см. «Конфигурация»)
-│   ├── scripts/          # загрузка модели Vosk (download-model.ps1 / .sh)
-│   └── models/           # модель Vosk (скачивается скриптами, не хранится в репозитории)
+│   └── src/              # исходники Java
+│       └── main/resources/application.yml  # конфигурация (YAML, см. «Конфигурация»)
 ├── python/               # Python подпроект (TTS-сервер)
 │   ├── tts_server.py
 │   ├── requirements.txt
@@ -41,8 +39,7 @@ TTS — **9001**.
 └── README.md             # этот файл
 ```
 
-- `javafx/` — всё, что относится к Java/JavaFX: `pom.xml`, `src/`,
-  `scripts/` (качают только модель Vosk для Java) и `models/`.
+- `javafx/` — всё, что относится к Java/JavaFX: `pom.xml` и `src/`.
   Результат сборки `javafx/target/` — артефакт сборки, не хранится.
 - `python/` — Python-компонент: TTS-сервер `tts_server.py` и его зависимости.
 - Платформенно-зависимых обёрток запуска (`.bat`) в проекте нет:
@@ -114,29 +111,18 @@ python tts_server.py --preload   # --preload грузит модель сраз�
 
 ### 3. JavaFX-приложение — терминал 3
 
-Сначала (один раз) скачайте модель Vosk (~50 МБ) — из каталога `javafx/`
-скрипт сам определяет корень подпроекта и кладёт модель в `javafx/models/`:
+Запустите приложение из каталога `javafx/`:
 
 ```sh
 cd javafx
-# Windows (PowerShell):
-powershell -ExecutionPolicy Bypass -File scripts\download-model.ps1
-# Linux/macOS:
-./scripts/download-model.sh
-```
-
-Затем запустите приложение (команду выполнять из `javafx/` — путь к модели
-по умолчанию `models/vosk-model-small-ru-0.22` относительный, от каталога запуска):
-
-```sh
 mvn javafx:run
 ```
 
-#### Альтернативный STT: Sado (опционально, без локальной модели Vosk)
+#### STT: Sado
 
-[Sado](https://github.com/Javohir-A/sado) — потоковый STT на Rust для CPU
-(модель ~35 МБ на язык, русский `ru`). Запускается sidecar-контейнером и
-подключается по WebSocket; Vosk-путь при этом не меняется.
+[Sado](https://github.com/Javohir-A/sado) — единственный движок STT: потоковый
+WebSocket-сервер на Rust для CPU (языки `uz,ru,en`). Запускается
+sidecar-контейнером:
 
 ```sh
 docker compose up -d sado-stt   # образ ghcr.io/javohir-a/sado, порт 127.0.0.1:7272
@@ -144,19 +130,13 @@ docker compose up -d sado-stt   # образ ghcr.io/javohir-a/sado, порт 12
 
 При первом старте образ сам скачивает модели языков (`SADO_LANGS=uz,ru,en`)
 в volume `sado_models`; готовность — `GET /healthz` (healthcheck в compose).
-Затем в окне приложения выберите движок **sado** в выпадающем списке
-(статус «Sado: connected» сверху) — переключаться можно на лету, без
-перезапуска. Переопределить адрес/язык/ключ можно через
+Статус подключения отображается в окне приложения («Sado: connected»).
+Переопределить адрес/язык/ключ можно через
 `-Dstt.sado-url` / `SADO_URL`, `-Dstt.sado-lang` / `SADO_LANG`,
 `-Dstt.sado-api-key` / `SADO_API_KEY`, либо `stt.*` в `application.yml`.
 
-> ⚠️ Потоковый режим Sado на CPU ещё не проверен в реальном времени на
-> этой машине: перед регулярным использованием убедитесь, что partial-гипотеза
-> обновляется без заметного отставания (RTF < 1). Если отстаёт — вернитесь
-> к движку `vosk`.
-
 В окне кнопка «Говорить» запускает **непрерывную сессию диалога** (кнопка
-становится «Завершить»). Цикл: «Слушаю…» → потоковое распознавание Vosk
+становится «Завершить»). Цикл: «Слушаю…» → потоковое распознавание Sado
 (гипотеза обновляется в реальном времени) → тишина → текст фразы уходит в
 локальную ИИ (статус «Ожидание ответа ИИ…») → ответ синтезируется через
 TTS («Синтезирую голос (Python)…») → озвучивается («Отвечаю…») → снова
@@ -218,7 +198,8 @@ ai:
   temperature: 0.7
 
 stt:
-  model-path: models/vosk-model-small-ru-0.22  # относительно javafx/
+  sado-url: ws://127.0.0.1:7272/ws
+  sado-lang: ru
 
 session:
   silence-ms: 2000             # VAD: 2 с тишины по словам после первого слова
@@ -226,7 +207,7 @@ session:
 search:
   enabled: true                # false: инструменты не отправляются, поведение как раньше
   backend: duckduckgo          # duckduckgo (без ключа) | exa (нужен search.api-key)
-  timeout-ms: 10000            # таймаут запроса поиска
+  timeout-ms: 20000            # таймаут запроса поиска
   max-results: 5               # 1–20
   # api-key: ""                # не вписывайте настоящий ключ сюда; только SEARCH_API_KEY
 ```
@@ -248,7 +229,9 @@ search:
 | `tts.port` | `erika.tts.port` / `tts.port` | `ERIKA_TTS_PORT` / `TTS_PORT` |
 | `tts.timeout-ms` | `erika.tts.timeout` | `ERIKA_TTS_TIMEOUT` |
 | — (переопределение URL целиком) | `tts.url` | `TTS_URL` |
-| `stt.model-path` | `erika.model.path` | `ERIKA_MODEL_PATH` |
+| `stt.sado-url` | `stt.sado-url` | `SADO_URL` |
+| `stt.sado-lang` | `stt.sado-lang` | `SADO_LANG` |
+| `stt.sado-api-key` | `stt.sado-api-key` | `SADO_API_KEY` |
 | `session.silence-ms` | `erika.silence.ms` | `ERIKA_SILENCE_MS` |
 | `search.enabled` | `search.enabled` | `SEARCH_ENABLED` |
 | `search.backend` | `search.backend` | `SEARCH_BACKEND` |
@@ -263,12 +246,11 @@ TTS: `tts.url` в YAML нет — `Config.ttsUrl()` собирает URL из
 `-Dtts.url` / `TTS_URL` (тогда `ttsHost()`/`ttsPort()` тоже берутся из него);
 если переопределения нет, используется собранный из `schema`+`host`+`port`.
 
-Модель Vosk и её расположение не меняются. VAD: таймер тишины
-`session.silence-ms` стартует только после первого распознанного слова и
-сбрасывается при каждом новом слове; пока слов не было, тишина не
-запускает таймер. Публичные методы `Config` (`ttsUrl()`, `aiUrl()`,
-`aiModel()`, `modelPath()`, `modelExists()`, `silenceMs()` и др.)
-сохраняются — сервисы и клиенты читают параметры только через `Config`.
+VAD: таймер тишины `session.silence-ms` стартует только после первого
+распознанного слова и сбрасывается при каждом новом слове; пока слов не
+было, тишина не запускает таймер. Публичные методы `Config` (`ttsUrl()`,
+`aiUrl()`, `aiModel()`, `silenceMs()` и др.) сохраняются — сервисы и
+клиенты читают параметры только через `Config`.
 
 Переопределить адреса, например:
 
@@ -392,7 +374,7 @@ mvn -q test
 
 - `javafx/src/main/java/com/erika/App.java` — JavaFX-контроллер только
 - `javafx/src/main/java/com/erika/services/SessionService.java` — цикл диалога:
-  захват → Vosk → VAD (2 с тишины по словам после первого слова) → ИИ →
+  захват → Sado → VAD (2 с тишины по словам после первого слова) → ИИ →
   TTS → воспроизведение → снова слушаю; `Stop` прерывает любую фазу,
   состояние `busy`/активности — здесь
 - `javafx/src/main/java/com/erika/ai/AiConfig.java` — LangChain4j:
@@ -402,7 +384,7 @@ mvn -q test
   `TtsClient` (`ping()`/`synthesize()`)
 - `javafx/src/main/java/com/erika/services/AudioService.java` — владение
   `MicrophoneCapture` + `WavPlayer` (захват/воспроизведение, остановка)
-- `javafx/src/main/java/com/erika/stt/SttService.java` — Vosk, ленивая загрузка
+- `javafx/src/main/java/com/erika/stt/SttService.java` — только Sado (`SadoClient`)
 - `javafx/src/main/java/com/erika/audio/` — захват микрофона (16 кГц, тишина) и PCM-плеер
 - `javafx/src/main/java/com/erika/tts/TtsClient.java` — NDJSON/TCP-клиент
 - `javafx/src/main/java/com/erika/ai/SearchTools.java` — `@Tool web_search`,

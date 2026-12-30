@@ -1,6 +1,9 @@
 package com.erika.stt;
 
 import com.erika.Config;
+import com.erika.dto.JsonConfig;
+import com.erika.dto.SadoDtos;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,10 +26,11 @@ import java.util.function.Consumer;
  * <p>Client sends binary PCM16 chunks and {@code {"type":"end"}}; the server
  * replies with {@code ready}/{@code partial}/{@code sentence}/{@code final}/
  * {@code error} JSON text frames. A background reader thread feeds the
- * {@link StreamingRecognizer} callbacks; the utterance ends exactly like
- * Vosk: {@link #finish()} sends {@code end} and waits for {@code final}.
+ * {@link StreamingRecognizer} callbacks; {@link #finish()} sends {@code end}
+ * and waits for {@code final}.
  */
 public final class SadoClient implements StreamingRecognizer, AutoCloseable {
+    private static final ObjectMapper JSON = JsonConfig.mapper();
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -133,7 +137,7 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
     public String finish() {
         synchronized (writeLock) {
             if (!closed) {
-                try { sendFrame(0x81, "{\"type\":\"end\"}".getBytes(StandardCharsets.UTF_8)); } catch (IOException ignored) { }
+                try { sendFrame(0x81, JSON.writeValueAsString(new SadoDtos.EndRequest()).getBytes(StandardCharsets.UTF_8)); } catch (IOException ignored) { }
             }
         }
         try { finalLatch.await(5, java.util.concurrent.TimeUnit.SECONDS); }
@@ -228,12 +232,16 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
     }
 
     private void handleText(String json) {
-        String type = extractField(json, "type");
-        if (type == null) return;
-        switch (type) {
+        SadoDtos.Message msg;
+        try { msg = JSON.readValue(json, SadoDtos.Message.class); } catch (Exception e) {
+            System.out.println("[sado] message parse failed: " + e.getMessage() + " body=" + (json.length() <= 200 ? json : json.substring(0, 200)));
+            return;
+        }
+        if (msg.type() == null) return;
+        switch (msg.type()) {
             case "ready" -> readyLatch.countDown();
             case "partial" -> {
-                String t = extractField(json, "text");
+                String t = msg.text();
                 if (t != null) {
                     synchronized (stateLock) { currentPartial = t; }
                     Consumer<String> cb = onPartial;
@@ -241,7 +249,7 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
                 }
             }
             case "sentence" -> {
-                String t = extractField(json, "text");
+                String t = msg.text();
                 if (t != null && !t.isBlank()) {
                     synchronized (stateLock) {
                         committed = committed.isEmpty() ? t : committed + " " + t;
@@ -252,12 +260,12 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
                 }
             }
             case "final" -> {
-                String t = extractField(json, "text");
+                String t = msg.text();
                 finalText = t != null ? t : committed;
                 finalLatch.countDown();
             }
             case "error" -> {
-                error = extractField(json, "message");
+                error = msg.message();
                 readyLatch.countDown();
                 finalLatch.countDown();
             }
@@ -271,42 +279,6 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
             return committed.isEmpty() ? currentPartial
                     : (currentPartial.isBlank() ? committed : committed + " " + currentPartial);
         }
-    }
-
-    /** Minimal JSON string-field extraction (same approach as {@code SttService}). */
-    private static String extractField(String json, String key) {
-        int k = json.indexOf("\"" + key + "\"");
-        if (k < 0) return null;
-        int colon = json.indexOf(':', k + key.length() + 2);
-        if (colon < 0) return "";
-        int q1 = json.indexOf('"', colon + 1);
-        if (q1 < 0) return "";
-        StringBuilder sb = new StringBuilder();
-        for (int i = q1 + 1; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (c == '\\' && i + 1 < json.length()) {
-                char n = json.charAt(++i);
-                sb.append(switch (n) {
-                    case 'n' -> '\n'; case 't' -> '\t'; case 'r' -> '\r';
-                    case 'u' -> {
-                        int code = 0;
-                        for (int j = 0; j < 4 && i + 1 < json.length(); j++) {
-                            char h = json.charAt(++i);
-                            int d = Character.digit(h, 16);
-                            if (d < 0) break;
-                            code = (code << 4) | d;
-                        }
-                        yield (char) code;
-                    }
-                    default -> n;
-                });
-            } else if (c == '"') {
-                break;
-            } else {
-                sb.append(c);
-            }
-        }
-        return sb.toString().trim();
     }
 
     /** Liveness check for the UI ping (HTTP /healthz). */

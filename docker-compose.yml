@@ -69,6 +69,25 @@ services:
       retries: 3
       start_period: 60s
 
+  web-search:
+    build: ./web-search-service
+    container_name: erika-web-search
+    ports:
+      - "127.0.0.1:9004:9004"
+    environment:
+      # SEARCH_PROVIDER / EXA_API_KEY / TAVILY_API_KEY перекрывают application.yml
+      # SEARCH_PROVIDER: "auto"
+      # EXA_API_KEY: ""
+      # TAVILY_API_KEY: ""
+      PORT: "9004"
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9004/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
 volumes:
   tts_models:
   sado_models:

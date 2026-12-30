@@ -2,6 +2,7 @@ package com.erika.ai;
 
 import com.erika.Config;
 import com.erika.services.SearchService;
+import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import dev.langchain4j.service.AiServices;
@@ -16,7 +17,9 @@ import java.util.Map;
  * LangChain4j wiring for the local llama-server (OpenAI-compatible API).
  * Replaces the former hand-rolled {@code AiClient}: {@link OpenAiChatModel}
  * performs HTTP/JSON/tool-call parsing and {@link AiServices} runs the
- * tool-calling loop internally. No dialog memory (per design for this task).
+ * tool-calling loop internally. The main assistant keeps dialog history via
+ * {@link HistoryChatMemory} (system prompt + last {@code ai.historyMaxPairs}
+ * user/assistant pairs); {@link #assistantWithoutTools()} stays stateless.
  */
 public final class AiConfig {
     private static final String SYSTEM_PROMPT =
@@ -56,9 +59,13 @@ public final class AiConfig {
     }
 
     public static Assistant assistant(SearchService search, java.util.function.Consumer<String> status) {
+        // Seed the system prompt into memory once; do NOT also call
+        // .systemMessage(...) here, or it would be re-added on every chat().
+        HistoryChatMemory memory = new HistoryChatMemory("main", Config.aiHistoryMaxPairs());
+        memory.add(SystemMessage.from(SYSTEM_PROMPT));
         var builder = AiServices.builder(Assistant.class)
                 .chatModel(chatModel())
-                .systemMessage(SYSTEM_PROMPT);
+                .chatMemory(memory);
         if (Config.searchEnabled()) {
             builder.tools(new SearchTools(search, status));
         }

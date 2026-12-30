@@ -1,8 +1,14 @@
 package com.erika.clients;
 
 import com.erika.Config;
+import com.erika.dto.JsonConfig;
+import com.erika.dto.TtsDtos;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.util.LinkedHashMap;
 
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -17,14 +23,16 @@ import java.util.Map;
  * One connection per request — simple and reliable; the server survives a Java restart.
  */
 public final class TtsClient {
+    private static final ObjectMapper JSON = JsonConfig.mapper();
 
     public record AudioData(byte[] pcm, int sampleRate) {}
 
     public boolean ping() {
         try (Socket s = open()) {
-            writeLine(s, "{\"type\":\"ping\"}");
+            writeLine(s, JSON.writeValueAsString(new TtsDtos.PingRequest()));
             String header = readLine(s.getInputStream());
-            return header != null && header.contains("\"status\"") && header.contains("\"ok\"");
+            if (header == null) return false;
+            try { return JSON.readValue(header, TtsDtos.Response.class).ok(); } catch (Exception e) { return false; }
         } catch (Exception e) {
             return false;
         }
@@ -35,25 +43,26 @@ public final class TtsClient {
     }
 
     public AudioData synthesize(String text, Map<String, Object> params) throws Exception {
-        StringBuilder req = new StringBuilder("{\"type\":\"synthesize\",\"text\":").append(json(text));
-        for (Map.Entry<String, Object> e : params.entrySet()) {
-            req.append(',').append(json(e.getKey())).append(':');
-            Object v = e.getValue();
-            req.append(v instanceof String ? json((String) v) : String.valueOf(v));
-        }
-        req.append('}');
+        String req;
+        try {
+            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
+            m.put("type", "synthesize"); m.put("text", text);
+            for (Map.Entry<String, Object> e : params.entrySet()) m.put(e.getKey(), e.getValue());
+            req = JSON.writeValueAsString(m);
+        } catch (JsonProcessingException e) { throw new IOException("Failed to serialize TTS request", e); }
         System.out.println("[tts] request: text length=" + text.length()
                 + ", address=" + Config.ttsHost() + ":" + Config.ttsPort());
         try (Socket s = open()) {
-            writeLine(s, req.toString());
+            writeLine(s, req);
             InputStream in = s.getInputStream();
             String header = readLine(in);
             if (header == null) throw new IllegalStateException("TTS server did not respond");
-            if (header.contains("\"error\"")) {
-                throw new IllegalStateException("TTS error: " + header);
-            }
-            int bytes = extractInt(header, "bytes", -1);
-            int rate = extractInt(header, "sample_rate", 24000);
+            TtsDtos.Response resp;
+            try { resp = JSON.readValue(header, TtsDtos.Response.class); }
+            catch (JsonProcessingException e) { throw new IllegalStateException("TTS response parse failed: " + e.getMessage() + " body=" + truncate(header), e); }
+            if (resp.error() != null || !resp.ok()) throw new IllegalStateException("TTS error: " + resp);
+            int bytes = resp.bytes();
+            int rate = resp.sample_rate() > 0 ? resp.sample_rate() : 24000;
             if (bytes < 0) throw new IllegalStateException("Response has no bytes field: " + header);
             ByteArrayOutputStream out = new ByteArrayOutputStream(bytes);
             byte[] buf = new byte[8192];
@@ -103,32 +112,5 @@ public final class TtsClient {
         return buf.size() == 0 && c == -1 ? null : buf.toString(StandardCharsets.UTF_8);
     }
 
-    public static String json(String s) {
-        StringBuilder sb = new StringBuilder("\"");
-        for (char c : s.toCharArray()) {
-            switch (c) {
-                case '"' -> sb.append("\\\"");
-                case '\\' -> sb.append("\\\\");
-                case '\n' -> sb.append("\\n");
-                case '\r' -> sb.append("\\r");
-                case '\t' -> sb.append("\\t");
-                default -> { if (c < 0x20) sb.append(String.format("\\u%04x", (int) c)); else sb.append(c); }
-            }
-        }
-        return sb.append('"').toString();
-    }
-
-    private static int extractInt(String json, String key, int def) {
-        String pat = "\"" + key + "\"";
-        int k = json.indexOf(pat);
-        if (k < 0) return def;
-        int colon = json.indexOf(':', k + pat.length());
-        if (colon < 0) return def;
-        int i = colon + 1;
-        while (i < json.length() && (json.charAt(i) == ' ' || json.charAt(i) == '\t')) i++;
-        int j = i;
-        if (j < json.length() && json.charAt(j) == '-') j++;
-        while (j < json.length() && Character.isDigit(json.charAt(j))) j++;
-        try { return Integer.parseInt(json.substring(i, j)); } catch (Exception e) { return def; }
-    }
+    private static String truncate(String s) { return s.length() <= 200 ? s : s.substring(0, 200) + "..."; }
 }

@@ -36,9 +36,16 @@ class SearchServiceTest {
     private HttpServer apiServer;
     private HttpServer liteServer;
     private HttpServer browserServer;
+    private HttpServer webSearchServer;
     private final AtomicInteger apiHits = new AtomicInteger();
     private final AtomicInteger liteHits = new AtomicInteger();
     private final AtomicInteger browserHits = new AtomicInteger();
+    private final AtomicInteger webSearchHits = new AtomicInteger();
+    private volatile int webSearchStatus = 200;
+    private volatile String webSearchBody =
+            "{\"query\":\"hello\",\"provider\":\"exa\",\"results\":["
+                    + "{\"title\":\"Web Title\",\"url\":\"https://example.com/\","
+                    + "\"snippet\":\"Web snippet\",\"content\":\"Web snippet\"}]}";
     private volatile int apiStatus = 200;
     private volatile String apiBody = API_HTML_200;
 
@@ -55,6 +62,10 @@ class SearchServiceTest {
         browserServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         browserServer.createContext("/search", ex -> respond(ex, 200, BROWSER_JSON_200, browserHits));
         browserServer.start();
+
+        webSearchServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        webSearchServer.createContext("/search", ex -> respond(ex, webSearchStatus, webSearchBody, webSearchHits));
+        webSearchServer.start();
     }
 
     @AfterEach
@@ -62,6 +73,7 @@ class SearchServiceTest {
         apiServer.stop(0);
         liteServer.stop(0);
         browserServer.stop(0);
+        webSearchServer.stop(0);
     }
 
     private static void respond(HttpExchange ex, int status, String body, AtomicInteger hits)
@@ -80,7 +92,7 @@ class SearchServiceTest {
                 "http://127.0.0.1:" + apiServer.getAddress().getPort() + "/html/",
                 "http://127.0.0.1:" + liteServer.getAddress().getPort() + "/lite/",
                 "http://127.0.0.1:" + browserServer.getAddress().getPort(),
-                cooldownMs, 5, 5000);
+                null, cooldownMs, 5, 5000);
     }
 
     private SearchService browserService(long cooldownMs) {
@@ -88,6 +100,15 @@ class SearchServiceTest {
                 "http://127.0.0.1:" + apiServer.getAddress().getPort() + "/html/",
                 "http://127.0.0.1:" + liteServer.getAddress().getPort() + "/lite/",
                 "http://127.0.0.1:" + browserServer.getAddress().getPort(),
+                null, cooldownMs, 5, 5000);
+    }
+
+    private SearchService webSearchService(long cooldownMs) {
+        return new SearchService("api", "exa",
+                "http://127.0.0.1:" + apiServer.getAddress().getPort() + "/html/",
+                "http://127.0.0.1:" + liteServer.getAddress().getPort() + "/lite/",
+                "http://127.0.0.1:" + browserServer.getAddress().getPort(),
+                "http://127.0.0.1:" + webSearchServer.getAddress().getPort(),
                 cooldownMs, 5, 5000);
     }
 
@@ -171,15 +192,54 @@ class SearchServiceTest {
         assertFalse(svc.isInCooldown());
     }
 
+    // (h) backend=exa with webSearchUrl set -> POST to 9004-style service, no browser.
+    @Test
+    void webSearchBackendUsesWebSearchService() {
+        SearchService svc = webSearchService(3_600_000);
+        List<SearchService.Result> results = svc.search("hello");
+        assertEquals(1, results.size());
+        assertEquals("Web Title", results.get(0).title());
+        assertEquals("https://example.com/", results.get(0).url());
+        assertEquals("Web snippet", results.get(0).snippet());
+        assertEquals(1, webSearchHits.get());
+        assertEquals(0, browserHits.get());
+        assertEquals(0, apiHits.get());
+        assertFalse(svc.isInCooldown());
+    }
+
+    // (i) web-search 422 -> contract error: one attempt, no browser fallback, no retry.
+    @Test
+    void webSearch422DoesNotFallBackToBrowser() {
+        webSearchStatus = 422;
+        webSearchBody = "{\"detail\":[{\"loc\":[\"body\",\"query\"],\"msg\":\"Field required\"}]}";
+        SearchService svc = webSearchService(3_600_000);
+        assertTrue(svc.search("hello").isEmpty());
+        assertEquals(1, webSearchHits.get(), "exactly one attempt, no retry on 4xx");
+        assertEquals(0, browserHits.get(), "4xx must not fall back to browser");
+    }
+
+    // (j) web-search 502 -> provider failure: fallback to browser.
+    @Test
+    void webSearch502FallsBackToBrowser() {
+        webSearchStatus = 502;
+        webSearchBody = "{\"error\":\"all providers down\"}";
+        SearchService svc = webSearchService(3_600_000);
+        List<SearchService.Result> results = svc.search("hello");
+        assertEquals(1, results.size());
+        assertTrue(results.get(0).snippet().contains("Browser page text"));
+        assertEquals(1, webSearchHits.get());
+        assertEquals(1, browserHits.get());
+    }
+
     // (g) cooldown expires -> api tried again.
     @Test
     void expiredCooldownRetriesApi() throws InterruptedException {
         apiStatus = 202;
-        SearchService svc = apiService(150);
+        SearchService svc = apiService(2000);
         assertEquals(1, svc.search("hello").size());
         assertTrue(svc.isInCooldown());
 
-        Thread.sleep(300);
+        Thread.sleep(2100);
         apiStatus = 200; // api healthy again
         List<SearchService.Result> results = svc.search("hello");
         assertEquals(1, results.size());

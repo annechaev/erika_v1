@@ -1,0 +1,16 @@
+search:
+  provider: auto          # exa | tavily | ddg | auto
+  fallback_order:
+    - exa
+    - tavily
+    - ddg
+  exa:
+    enabled: true
+    api_key: ""           # пусто = бесплатный MCP-режим
+  tavily:
+    enabled: false        # включается, если есть ключ
+    api_key: ""           # или env TAVILY_API_KEY
+  ddg:
+    enabled: true
+  timeout_seconds: 15
+  max_results: 5

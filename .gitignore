@@ -1,9 +1,6 @@
 # Сборка Maven
 javafx/target/
 
-# Скачанная модель Vosk (см. javafx/scripts/download-model.*)
-javafx/models/
-
 # Python
 python/__pycache__/
 __pycache__/

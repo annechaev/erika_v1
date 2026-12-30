@@ -1,6 +1,10 @@
 package com.erika.services;
 
 import com.erika.Config;
+import com.erika.dto.JsonConfig;
+import com.erika.dto.SearchDtos;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -40,11 +44,14 @@ public final class SearchService {
     private final String apiUrl;
     private final String apiLiteUrl;
     private final String browserUrl;
+    /** Base URL of the web-search service (9004), or null for legacy direct-API mode. */
+    private final String webSearchUrl;
     private final long cooldownMs;
     private final int maxResults;
     private final int timeoutMs;
     /** In-memory only (reset on restart): epoch ms until which api is bypassed. */
     private final AtomicLong browserCooldownUntil = new AtomicLong(0);
+    private static final ObjectMapper JSON = JsonConfig.mapper();
 
     /**
      * Announced synchronously (playback completes) before a browser search
@@ -72,19 +79,22 @@ public final class SearchService {
 
     public SearchService() {
         this(Config.searchMode(), Config.searchBackend(), DUCKDUCKGO_HTML,
-                DUCKDUCKGO_LITE, Config.searchBrowserUrl(),
+                DUCKDUCKGO_LITE, Config.searchBrowserUrl(), Config.webSearchUrl(),
                 Config.searchBrowserCooldownMs(), Config.searchMaxResults(),
                 Config.searchTimeoutMs());
     }
 
-    /** Test constructor: explicit endpoints/mode instead of reading Config. */
+    /** Test constructor: explicit endpoints/mode instead of reading Config.
+     *  webSearchUrl=null -> direct Exa/DuckDuckGo APIs (legacy behaviour). */
     public SearchService(String mode, String backend, String apiUrl, String apiLiteUrl,
-                         String browserUrl, long cooldownMs, int maxResults, int timeoutMs) {
+                         String browserUrl, String webSearchUrl,
+                         long cooldownMs, int maxResults, int timeoutMs) {
         this.mode = mode == null ? "api" : mode;
         this.backend = backend == null ? "duckduckgo" : backend;
         this.apiUrl = apiUrl;
         this.apiLiteUrl = apiLiteUrl;
         this.browserUrl = browserUrl;
+        this.webSearchUrl = webSearchUrl;
         this.cooldownMs = Math.max(0, cooldownMs);
         this.maxResults = Math.max(1, maxResults);
         this.timeoutMs = Math.max(1, timeoutMs);
@@ -126,7 +136,7 @@ public final class SearchService {
         if (query == null || query.isBlank()) return List.of();
         long started = System.currentTimeMillis();
         boolean inCooldown = expireCooldownIfNeeded();
-        if (mode.equals("browser") || inCooldown) {
+        if ("browser".equals(backend) || (mode.equals("browser") && !useWebSearchService()) || inCooldown) {
             String backend = "browser";
             if (inCooldown) System.out.println("[search] cooldown active, using browser");
             announceBrowserSearch();
@@ -142,6 +152,40 @@ public final class SearchService {
                 return List.of();
             } catch (Exception e) {
                 System.out.println("[search] backend=browser failed: " + e);
+                return List.of();
+            }
+        }
+        if (useWebSearchService()) {
+            try {
+                ApiResult web = searchWebService(query);
+                System.out.println("[search] web-search (" + this.backend + ") returned HTTP " + web.status());
+                if (web.status() >= 400 && web.status() < 500) {
+                    // Валидационная ошибка контракта (400/422 и др. 4xx) — не сбой
+                    // провайдера: одна попытка, один лог с detail, без fallback и без ретрая.
+                    System.err.println("[search] ERROR web-search (" + this.backend
+                            + ") HTTP " + web.status() + " (no fallback, no retry): "
+                            + truncate(web.body() == null ? "" : web.body(), 500));
+                    return List.of();
+                }
+                if (web.status() != 200) {
+                    System.out.println("[search] web-search (" + this.backend + ") returned HTTP "
+                            + web.status() + ", falling back to browser");
+                    return fallbackToBrowser(query, started, this.backend);
+                }
+                logResult(this.backend, query, web.results(), started);
+                return web.results();
+            } catch (HttpTimeoutException | ConnectException e) {
+                System.out.println("[search] web-search (" + this.backend
+                        + ") unavailable (timeout/connect): " + e.getMessage());
+                if ("auto".equals(this.backend)) return fallbackToBrowser(query, started, "auto");
+                return List.of();
+            } catch (IOException e) {
+                System.out.println("[search] web-search (" + this.backend + ") request failed: " + e.getMessage());
+                if ("auto".equals(this.backend)) return fallbackToBrowser(query, started, "auto");
+                return List.of();
+            } catch (Exception e) {
+                System.out.println("[search] web-search (" + this.backend + ") failed: " + e);
+                if ("auto".equals(this.backend)) return fallbackToBrowser(query, started, "auto");
                 return List.of();
             }
         }
@@ -180,13 +224,72 @@ public final class SearchService {
         }
     }
 
+    private boolean isWebSearchBackend() {
+        return Config.isWebSearchBackend(backend);
+    }
+
+    private boolean useWebSearchService() {
+        return webSearchUrl != null && !webSearchUrl.isBlank() && isWebSearchBackend();
+    }
+
+    /** Provider name for the web-search service: legacy "duckduckgo" maps to "ddg". */
+    private String webSearchProvider() {
+        return "duckduckgo".equals(backend) ? "ddg" : backend;
+    }
+
+    private ApiResult searchWebService(String query) throws IOException, InterruptedException {
+        String url = webSearchUrl + "/search";
+        String body;
+        try { body = JSON.writeValueAsString(new SearchDtos.Request(query.trim(), webSearchProvider())); }
+        catch (JsonProcessingException e) { throw new IOException("Failed to serialize search request", e); }
+        System.out.println("[search] POST " + url + " (backend=" + backend + ")");
+        HttpRequest req = HttpRequest.newBuilder(URI.create(url))
+                .timeout(Duration.ofMillis(timeoutMs))
+                .header("Content-Type", "application/json; charset=UTF-8")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> resp = http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        if (resp.statusCode() != 200) return new ApiResult(resp.statusCode(), List.of(), resp.body());
+        return new ApiResult(200, parseWebSearch(resp.body()));
+    }
+
+    private List<Result> parseWebSearch(String json) {
+        try {
+            SearchDtos.Response resp = JSON.readValue(json, SearchDtos.Response.class);
+            if (resp == null || resp.results() == null) return List.of();
+            List<Result> out = new ArrayList<>();
+            for (SearchDtos.Result r : resp.results()) {
+                if (out.size() >= maxResults) break;
+                out.add(new Result(r.title(), truncate(r.snippetOrContent().replaceAll("\s+", " "), 300), r.url()));
+            }
+            return out;
+        } catch (JsonProcessingException e) {
+            System.out.println("[search] web-search response parse failed: " + e.getMessage() + " body=" + truncate(json, 200));
+            return List.of();
+        }
+    }
+
+    private List<Result> fallbackToBrowser(String query, long started, String fromBackend) {
+        announceBrowserSearch();
+        try {
+            List<Result> results = searchBrowser(query);
+            logResult("browser (fallback from " + fromBackend + ")", query, results, started);
+            return results;
+        } catch (Exception e) {
+            System.out.println("[search] backend=browser (fallback from " + fromBackend + ") failed: " + e);
+            return List.of();
+        }
+    }
+
     private void logResult(String backend, String query, List<Result> results, long started) {
         System.out.println("[search] backend=" + backend + ", query length=" + query.trim().length()
                 + ", results=" + results.size() + ", elapsed=" + (System.currentTimeMillis() - started) + " ms");
     }
 
     /** API outcome: HTTP status + parsed results (results only meaningful on 200). */
-    private record ApiResult(int status, List<Result> results) {}
+    private record ApiResult(int status, List<Result> results, String body) {
+        ApiResult(int status, List<Result> results) { this(status, results, null); }
+    }
 
     /** Raw browser page text for {@code query} (no truncation), or null if unavailable. */
     public String searchBrowserText(String query) {
@@ -203,7 +306,7 @@ public final class SearchService {
                         + ": " + truncate(resp.body() == null ? "" : resp.body(), 200));
                 return null;
             }
-            String html = extractStringValue(resp.body(), 0, "html");
+            String html = parseBrowserHtml(resp.body());
             if (html == null) {
                 System.out.println("[search] browser response has no \"html\" field");
                 return null;
@@ -223,7 +326,9 @@ public final class SearchService {
 
     private java.net.http.HttpResponse<String> httpSendBrowser(String q) throws IOException, InterruptedException {
         String url = browserUrl + "/search";
-        String body = "{\"query\":" + com.erika.clients.TtsClient.json(q) + "}";
+        String body;
+        try { body = JSON.writeValueAsString(new SearchDtos.BrowserRequest(q)); }
+        catch (JsonProcessingException e) { throw new IOException("Failed to serialize browser request", e); }
         System.out.println("[search] POST " + url + " Content-Type: application/json; charset=UTF-8");
         HttpRequest req = HttpRequest.newBuilder(URI.create(url))
                 .timeout(Duration.ofMillis(timeoutMs))
@@ -231,6 +336,14 @@ public final class SearchService {
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
         return http.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private static String parseBrowserHtml(String json) {
+        try { return JSON.readValue(json, SearchDtos.BrowserResponse.class).html(); }
+        catch (Exception e) {
+            System.out.println("[search] browser response parse failed: " + e.getMessage() + " body=" + truncate(json, 200));
+            return null;
+        }
     }
 
     /** Render results as plain text for a {@code "tool"} role message. */
@@ -249,7 +362,7 @@ public final class SearchService {
     private List<Result> searchBrowser(String query) throws IOException, InterruptedException {
         HttpResponse<String> resp = httpSendBrowser(query.trim());
         if (resp.statusCode() != 200) throw new IOException("browser server returned HTTP " + resp.statusCode());
-        String html = extractStringValue(resp.body(), 0, "html");
+        String html = parseBrowserHtml(resp.body());
         String text = html == null ? "" : org.jsoup.Jsoup.parse(html).text().replaceAll("\\s+", " ").trim();
         return text.isBlank() ? List.of() : List.of(new Result(query.trim(), truncate(text, 3000), ""));
     }
@@ -328,8 +441,9 @@ public final class SearchService {
             System.out.println("[search] backend=exa requires SEARCH_API_KEY; skipping");
             return new ApiResult(200, List.of());
         }
-        String body = "{\"query\":" + com.erika.clients.TtsClient.json(query.trim())
-                + ",\"numResults\":" + maxResults + "}";
+        String body;
+        try { body = JSON.writeValueAsString(new SearchDtos.ExaRequest(query.trim(), maxResults)); }
+        catch (JsonProcessingException e) { throw new IOException("Failed to serialize Exa request", e); }
         HttpRequest req = HttpRequest.newBuilder(URI.create(EXA_SEARCH))
                 .timeout(Duration.ofMillis(timeoutMs))
                 .header("Content-Type", "application/json; charset=UTF-8")
@@ -342,26 +456,19 @@ public final class SearchService {
     }
 
     private List<Result> parseExa(String json) {
-        List<Result> out = new ArrayList<>();
-        int key = json.indexOf("\"results\"");
-        if (key < 0) return out;
-        int bracket = json.indexOf('[', key);
-        if (bracket < 0) return out;
-        int i = bracket + 1;
-        while (out.size() < maxResults && i < json.length()) {
-            while (i < json.length() && json.charAt(i) != '{' && json.charAt(i) != ']') i++;
-            if (i >= json.length() || json.charAt(i) == ']') break;
-            int end = matchingBrace(json, i);
-            if (end < 0) break;
-            String obj = json.substring(i, end + 1);
-            String text = extractStringValue(obj, 0, "text");
-            out.add(new Result(
-                    extractStringValue(obj, 0, "title"),
-                    text == null ? "" : truncate(text.replaceAll("\\s+", " "), 300),
-                    extractStringValue(obj, 0, "url")));
-            i = end + 1;
+        try {
+            SearchDtos.ExaResponse resp = JSON.readValue(json, SearchDtos.ExaResponse.class);
+            if (resp == null || resp.results() == null) return List.of();
+            List<Result> out = new ArrayList<>();
+            for (SearchDtos.ExaResult r : resp.results()) {
+                if (out.size() >= maxResults) break;
+                out.add(new Result(r.title(), truncate(r.snippetOrText().replaceAll("\s+", " "), 300), r.url()));
+            }
+            return out;
+        } catch (JsonProcessingException e) {
+            System.out.println("[search] Exa response parse failed: " + e.getMessage() + " body=" + truncate(json, 200));
+            return List.of();
         }
-        return out;
     }
 
     // ---- helpers ----
@@ -438,59 +545,4 @@ public final class SearchService {
         return s.length() <= max ? s : s.substring(0, max) + "…";
     }
 
-    /** Parses the JSON string value of {@code "key"} found at or after {@code from}.
-     *  Returns {@code null} when absent or not a JSON string. */
-    private static String extractStringValue(String json, int from, String key) {
-        if (json == null) return null;
-        int k = json.indexOf("\"" + key + "\"", Math.max(0, from));
-        if (k < 0) return null;
-        int colon = json.indexOf(':', k + key.length() + 2);
-        if (colon < 0) return null;
-        int i = colon + 1;
-        while (i < json.length() && Character.isWhitespace(json.charAt(i))) i++;
-        if (i >= json.length() || json.charAt(i) != '"') return null;
-        StringBuilder sb = new StringBuilder();
-        i++;
-        while (i < json.length()) {
-            char c = json.charAt(i);
-            if (c == '"') return sb.toString();
-            if (c == '\\' && i + 1 < json.length()) {
-                char esc = json.charAt(i + 1);
-                switch (esc) {
-                    case 'n' -> { sb.append('\n'); i += 2; }
-                    case 't' -> { sb.append('\t'); i += 2; }
-                    case 'r' -> { sb.append('\r'); i += 2; }
-                    case 'b' -> { sb.append('\b'); i += 2; }
-                    case 'f' -> { sb.append('\f'); i += 2; }
-                    case '"' -> { sb.append('"'); i += 2; }
-                    case '\\' -> { sb.append('\\'); i += 2; }
-                    case '/' -> { sb.append('/'); i += 2; }
-                    case 'u' -> {
-                        if (i + 5 < json.length()) {
-                            try { sb.append((char) Integer.parseInt(json.substring(i + 2, i + 6), 16)); i += 6; }
-                            catch (NumberFormatException e) { i += 2; }
-                        } else { i += 2; }
-                    }
-                    default -> { sb.append(esc); i += 2; }
-                }
-            } else { sb.append(c); i++; }
-        }
-        return sb.toString();
-    }
-
-    /** Index of the {@code }} matching the {@code {} at {@code start}, respecting strings/escapes. */
-    private static int matchingBrace(String json, int start) {
-        int depth = 0;
-        boolean inString = false;
-        for (int i = start; i < json.length(); i++) {
-            char c = json.charAt(i);
-            if (inString) {
-                if (c == '\\') i++;
-                else if (c == '"') inString = false;
-            } else if (c == '"') inString = true;
-            else if (c == '{') depth++;
-            else if (c == '}' && --depth == 0) return i;
-        }
-        return -1;
-    }
 }

@@ -3,6 +3,7 @@
 import json
 import os
 import socket
+import time
 import urllib.parse
 import urllib.request
 
@@ -28,16 +29,41 @@ def _get_ws_url(cdp_url: str) -> str:
     return urllib.parse.urlunparse(ws_parsed._replace(netloc=f"{ip}:{ws_parsed.port or port}"))
 
 
-def fetch_page(url: str, timeout_ms: int = 10000) -> str:
+# Короткий таймаут ожидания результатов: Java-клиент ждёт 20 с, поэтому
+# Python должен вернуть (полный или частичный) HTML заметно раньше.
+SELECTOR_TIMEOUT_MS = 6000
+# Первый появившийся из этих селекторов достаточно: #search/#rso — контейнер
+# результатов Google, div[data-hveid] — карточка результата, div#search a h3 —
+# заголовок первого результата. state="attached" не требует видимости.
+RESULT_SELECTORS = "#search, #rso, div[data-hveid], div#search a h3"
+
+
+def fetch_page(url: str, timeout_ms: int = 20000) -> str:
     with sync_playwright() as p:
         browser = p.chromium.connect_over_cdp(_get_ws_url(os.environ.get("CDP_URL", "http://127.0.0.1:9222")))
         page = browser.new_page()
         try:
-            page.goto(url)
+            # domcontentloaded вместо load: не ждём все подресурсы, а затем
+            # явно дожидаемся контейнера результатов (или таймаута 6 с).
+            start = time.perf_counter()
+            page.goto(url, timeout=max(timeout_ms, 20000), wait_until="domcontentloaded")
+            goto_ms = round((time.perf_counter() - start) * 1000)
             try:
-                page.wait_for_load_state("networkidle", timeout=timeout_ms)
+                start = time.perf_counter()
+                page.wait_for_selector(RESULT_SELECTORS, state="attached", timeout=SELECTOR_TIMEOUT_MS)
+                wait_ms = round((time.perf_counter() - start) * 1000)
+                print(f"[browser] goto={goto_ms}ms wait_selector={wait_ms}ms selector={RESULT_SELECTORS}")
             except PlaywrightTimeoutError:
-                pass
+                wait_ms = round((time.perf_counter() - start) * 1000)
+                print(f"[browser] goto={goto_ms}ms wait_selector={wait_ms}ms")
+                print("[browser] wait_selector timeout, returning partial content")
+                # Диагностика: что реально пришло — результаты, капча, consent или пусто.
+                try:
+                    print(f"[browser] timeout content[:2000]: {page.content()[:2000]}")
+                except Exception as exc:  # noqa: BLE001 - диагностика не должна ронять поиск
+                    print(f"[browser] timeout content unavailable: {exc}")
+                # Небольшая пауза, чтобы поздно отрендеренные результаты успели появиться.
+                page.wait_for_timeout(1000)
             return page.content()
         finally:
             page.close()

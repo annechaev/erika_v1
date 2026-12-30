@@ -15,7 +15,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Continuous dialogue session: streaming capture -&gt; Vosk (Java)
+ * Continuous dialogue session: streaming capture -&gt; Sado STT (remote)
  * -&gt; local AI (llama.cpp, text) -&gt; Python TTS -&gt; playback -&gt; listening again.
  *
  * <p>No UI knowledge: progress is reported through {@link Listener} callbacks
@@ -88,10 +88,6 @@ public final class SessionService implements AutoCloseable {
         this.assistant = AiConfig.assistant(search, listener::onStatus);
     }
 
-    public com.erika.stt.SttEngine sttEngine() { return stt.engine(); }
-
-    public void setSttEngine(com.erika.stt.SttEngine engine) { stt.setEngine(engine); }
-
     public boolean isActive() { return active.get(); }
 
     /** Start a session; returns false if one is already running. */
@@ -128,7 +124,7 @@ public final class SessionService implements AutoCloseable {
                 try {
                     text = listenOnce();
                 } catch (Exception e) {
-                    // Microphone / Vosk unavailable: the session cannot continue.
+                    // Microphone / STT unavailable: the session cannot continue.
                     if (sessionStop.get()) break;
                     listener.onStatus("Ошибка: " + e.getMessage());
                     listener.onLog("Error: " + e);
@@ -185,7 +181,7 @@ public final class SessionService implements AutoCloseable {
 
     private String askAi(String userText) throws Exception {
         if (sessionStop.get()) throw new InterruptedException("Session stopped");
-        if (Config.searchMode().equals("browser") && Config.searchEnabled()) {
+        if ("browser".equals(Config.searchBackend()) && Config.searchEnabled()) {
             return askAiWithBrowserContext(userText);
         }
         listener.onStatus("Ожидание ответа ИИ…");
@@ -285,7 +281,7 @@ public final class SessionService implements AutoCloseable {
     }
 
     /**
-     * One listening phase: streaming capture into Vosk until word-silence
+     * One listening phase: streaming capture into Sado until word-silence
      * VAD (or Stop) ends the utterance. Returns the final text, or
      * {@code null} if the session was stopped during capture.
      */

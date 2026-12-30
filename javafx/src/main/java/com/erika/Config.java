@@ -42,12 +42,11 @@ public final class Config {
             case "ai.timeout", "glimmer.timeout" -> new String[]{"ai", "timeout-ms"};
             case "ai.maxTokens", "glimmer.maxTokens" -> new String[]{"ai", "max-tokens"};
             case "ai.temperature", "glimmer.temperature" -> new String[]{"ai", "temperature"};
+            case "ai.historyMaxPairs" -> new String[]{"ai", "history-max-pairs"};
             case "tts.schema" -> new String[]{"tts", "schema"};
             case "tts.host", "erika.tts.host" -> new String[]{"tts", "host"};
             case "tts.port", "erika.tts.port" -> new String[]{"tts", "port"};
             case "erika.tts.timeout" -> new String[]{"tts", "timeout-ms"};
-            case "erika.model.path" -> new String[]{"stt", "model-path"};
-            case "stt.engine" -> new String[]{"stt", "engine"};
             case "stt.sado-url" -> new String[]{"stt", "sado-url"};
             case "stt.sado-lang" -> new String[]{"stt", "sado-lang"};
             case "stt.sado-api-key" -> new String[]{"stt", "sado-api-key"};
@@ -65,7 +64,7 @@ public final class Config {
             Object search = YAML.get("search");
             if (search instanceof Map<?, ?> s && s.get("browser") instanceof Map<?, ?> b) {
                 Object v = b.get("url");
-                return v == null ? null : String.valueOf(v).trim();
+                return v == null ? null : resolveEnvPlaceholder(String.valueOf(v).trim());
             }
             return null;
         }
@@ -73,7 +72,18 @@ public final class Config {
         Object section = YAML.get(key[0]);
         if (!(section instanceof Map<?, ?> sec)) return null;
         Object v = sec.get(key[1]);
-        return v == null ? null : String.valueOf(v).trim();
+        return v == null ? null : resolveEnvPlaceholder(String.valueOf(v).trim());
+    }
+
+    /** Expands a whole-value "${VAR}" placeholder in YAML to the env value; empty/missing env resolves to null (as if unset). Non-placeholder values pass through unchanged. */
+    private static String resolveEnvPlaceholder(String value) {
+        if (value != null && value.matches("^\\$\\{[^}]+\\}$")) {
+            String env = value.substring(2, value.length() - 1);
+            String v = System.getenv(env);
+            if (v != null && !v.isBlank()) return v.trim();
+            return null;
+        }
+        return value;
     }
 
     private static boolean hasProp(String prop) {
@@ -164,11 +174,12 @@ public final class Config {
         return 0.7;
     }
 
-    /** Absolute path to the Vosk model folder (containing conf/, graph/, hmm_model/ directly inside). */
-    public static Path modelPath() {
-        Path p = Paths.get(str("erika.model.path", "ERIKA_MODEL_PATH",
-                "models/vosk-model-small-ru-0.22")).toAbsolutePath().normalize();
-        return p;
+    /** Dialog history window: keep all system messages + last N user/assistant pairs.
+     *  -Dai.historyMaxPairs / AI_HISTORY_MAX_PAIRS / YAML ai.history-max-pairs. Default 3. */
+    public static int aiHistoryMaxPairs() {
+        String v = firstSet(new String[]{"ai.historyMaxPairs"}, new String[]{"AI_HISTORY_MAX_PAIRS"});
+        if (v != null) { try { return Math.max(0, Integer.parseInt(v.trim())); } catch (NumberFormatException ignored) {} }
+        return 3;
     }
 
     /** TTS URL scheme: -Dtts.schema / TTS_SCHEMA, then YAML tts.schema, default "http". */
@@ -226,13 +237,13 @@ public final class Config {
      * VAD: silence (no new recognized words) after the first word, after which
      * an utterance is considered finished and sent to the AI (ms).
      * -Derika.silence.ms / ERIKA_SILENCE_MS / YAML session.silence-ms. Default 2000 (2 s).
-     * The timer is not started until the first non-empty Vosk hypothesis.
+     * The timer is not started until the first non-empty STT hypothesis.
      */
     public static final int SILENCE_MS = silenceMs();
     /** Alias for {@link #SILENCE_MS}. */
     public static int silenceMs() { return num("erika.silence.ms", "ERIKA_SILENCE_MS", 2000); }
 
-    /** Microphone sample rate - Vosk small expects 16000 Hz. */
+    /** Microphone sample rate - Sado streaming expects 16000 Hz. */
     public static final int SAMPLE_RATE = 16_000;
     /** RMS threshold for speech detection (0..1). */
     public static double silenceThreshold() { return 0.015; }
@@ -260,20 +271,58 @@ public final class Config {
 
     /** Base URL of the browser search server, e.g. http://localhost:9002. */
     public static String searchBrowserUrl() {
+        return browserSearchUrl();
+    }
+
+    /** Base URL of the browser (CDP) search server, e.g. http://localhost:9002. */
+    public static String browserSearchUrl() {
         String v = firstSet(new String[]{"search.browserUrl"}, new String[]{"SEARCH_BROWSER_URL"});
+        if (v == null) {
+            Object search = YAML.get("search");
+            if (search instanceof Map<?, ?> s && s.get("browser") instanceof Map<?, ?> b
+                    && b.get("url") != null) {
+                v = String.valueOf(b.get("url"));
+            }
+        }
         return v != null ? v.trim().replaceAll("/+$", "") : "http://localhost:9002";
     }
 
-    /** Search backend: "duckduckgo" (keyless, default) or "exa" (needs searchApiKey()). */
+    /** Base URL of the web-search service, e.g. http://localhost:9004 (Docker: http://web-search:9004). */
+    public static String webSearchUrl() {
+        String v = firstSet(new String[]{"search.webSearchUrl"}, new String[]{"WEB_SEARCH_URL"});
+        if (v == null) {
+            Object search = YAML.get("search");
+            if (search instanceof Map<?, ?> s) {
+                if (s.get("web-search") instanceof Map<?, ?> w && w.get("url") != null) {
+                    v = String.valueOf(w.get("url"));
+                } else if (s.get("url") != null) {
+                    v = String.valueOf(s.get("url"));
+                }
+            }
+        }
+        return v != null ? v.trim().replaceAll("/+$", "") : "http://localhost:9004";
+    }
+
+    /**
+     * Search backend: "exa" | "tavily" | "ddg" | "auto" route to the
+     * web-search service (9004); "browser" routes to the CDP search server
+     * (9002). Legacy "duckduckgo" also routes to web-search (provider ddg)
+     * in the production constructor. Default "exa".
+     */
     public static String searchBackend() {
         String v = firstSet(new String[]{"search.backend"}, new String[]{"SEARCH_BACKEND"});
-        return v != null ? v.trim().toLowerCase() : "duckduckgo";
+        return v != null ? v.trim().toLowerCase() : "exa";
+    }
+
+    public static boolean isWebSearchBackend(String backend) {
+        return "exa".equals(backend) || "tavily".equals(backend) || "ddg".equals(backend)
+                || "auto".equals(backend) || "duckduckgo".equals(backend);
     }
 
     public static int searchTimeoutMs() {
         String v = firstSet(new String[]{"search.timeoutMs"}, new String[]{"SEARCH_TIMEOUT_MS"});
         if (v != null) { try { return Math.max(1, Integer.parseInt(v.trim())); } catch (NumberFormatException ignored) {} }
-        return 10_000;
+        return 20_000;
     }
 
     public static int searchMaxResults() {
@@ -296,15 +345,10 @@ public final class Config {
         return v.equalsIgnoreCase("true") || v.equals("1") || v.equalsIgnoreCase("yes");
     }
 
-    /** API key for keyed backends (Exa), via -Dsearch.apiKey / SEARCH_API_KEY only. Never log it. Default null. */
+    /** API key for keyed backends (Exa), via -Dsearch.apiKey > EXA_API_KEY > SEARCH_API_KEY > YAML search.api-key (which may be "${EXA_API_KEY}"). Never log it. Default null. */
     public static String searchApiKey() {
-        String v = firstSet(new String[]{"search.apiKey"}, new String[]{"SEARCH_API_KEY"});
+        String v = firstSet(new String[]{"search.apiKey"}, new String[]{"EXA_API_KEY", "SEARCH_API_KEY"});
         return v != null && !v.isBlank() ? v : null;
-    }
-
-    /** STT engine: "vosk" (default) or "sado". -Dstt.engine / STT_ENGINE / YAML stt.engine. */
-    public static String sttEngine() {
-        return str("stt.engine", "STT_ENGINE", "vosk").trim().toLowerCase();
     }
 
     /** Sado sidecar base URL, e.g. http://localhost:7272 (WebSocket /v1/stream is appended). */
@@ -319,11 +363,5 @@ public final class Config {
     public static String sadoApiKey() {
         String v = firstSet(new String[]{"stt.sado-api-key"}, new String[]{"SADO_API_KEY"});
         return v != null && !v.isBlank() ? v : null;
-    }
-
-    public static boolean modelExists() {
-        Path m = modelPath();
-        return Files.isDirectory(m) && Files.isDirectory(m.resolve("conf"))
-                && Files.isDirectory(m.resolve("graph"));
     }
 }

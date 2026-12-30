@@ -24,7 +24,7 @@ def health():
 def search(request: SearchRequest):
     url = f"https://www.google.com/search?q={quote_plus(request.query)}"
     try:
-        return {"query": request.query, "html": fetch_page(url)}
+        return {"query": request.query, "html": fetch_page(url, timeout_ms=20000)}
     except Exception as e:
         from fastapi.responses import JSONResponse
         return JSONResponse(status_code=502,

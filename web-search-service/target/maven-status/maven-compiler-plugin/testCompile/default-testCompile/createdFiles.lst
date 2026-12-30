@@ -1,0 +1,7 @@
+com\erika\websearch\http\RequestLoggingHandlerTest$FakeExchange.class
+com\erika\websearch\orchestrator\SearchOrchestratorTest.class
+com\erika\websearch\http\RequestLoggingHandlerTest.class
+com\erika\websearch\provider\ProviderParsingTest.class
+com\erika\websearch\config\YamlConfigParserTest.class
+com\erika\websearch\dto\DtoTest.class
+com\erika\websearch\orchestrator\SearchOrchestratorTest$Fake.class

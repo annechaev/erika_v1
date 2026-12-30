@@ -13,17 +13,17 @@
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <maven.compiler.release>17</maven.compiler.release>
         <javafx.version>21.0.2</javafx.version>
-        <vosk.version>0.3.45</vosk.version>
         <!-- 2.7 is the current stable release on Maven Central (verified via maven-metadata.xml). -->
         <snakeyaml.version>2.7</snakeyaml.version>
         <!-- 1.25.0 is the latest release on Maven Central (verified via maven-metadata.xml). -->
         <langchain4j.version>1.25.0</langchain4j.version>
         <!-- JUnit 5 (Jupiter) 5.12.2: latest stable on Maven Central. -->
         <junit.version>5.12.2</junit.version>
+        <jackson.version>2.17.2</jackson.version>
     </properties>
 
     <dependencies>
-        <!-- JavaFX: без module-info — обычная (non-modular) сборка, vosk не модульный -->
+        <!-- JavaFX: non-modular build (no module-info) -->
         <dependency>
             <groupId>org.openjfx</groupId>
             <artifactId>javafx-controls</artifactId>
@@ -45,11 +45,6 @@
             <artifactId>javafx-media</artifactId>
             <version>${javafx.version}</version>
             <classifier>win</classifier>
-        </dependency>
-        <dependency>
-            <groupId>com.alphacephei</groupId>
-            <artifactId>vosk</artifactId>
-            <version>${vosk.version}</version>
         </dependency>
         <!-- HTML -> plain text for search.mode=browser (see SearchService). -->
         <dependency>
@@ -73,6 +68,12 @@
             <groupId>dev.langchain4j</groupId>
             <artifactId>langchain4j</artifactId>
             <version>${langchain4j.version}</version>
+        </dependency>
+        <!-- Typed JSON DTOs for all HTTP/TCP/WebSocket contracts (see com.erika.dto). -->
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson.version}</version>
         </dependency>
         <!-- Tests only: JUnit 5 (Jupiter). -->
         <dependency>

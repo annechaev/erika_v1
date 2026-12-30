@@ -15,24 +15,26 @@ ai:
   max-tokens: 512
   temperature: 1
   debug-log: false           # true: LangChain4j logs AI requests/responses (debug only)
+  history-max-pairs: 3       # dialog history: keep all system messages + last N user/assistant pairs
 
 stt:
-  model-path: models/vosk-model-small-ru-0.22
-  engine: sado            # vosk (in-process) | sado (remote sidecar, see docker-compose.yml)
+  # Sado-only STT (remote sidecar, see docker-compose.yml)
   sado-url: http://localhost:7272
   sado-lang: ru
   # sado-api-key: ""       # only if the sidecar runs with SADO_API_KEYS; prefer SADO_API_KEY env
 
 session:
-  silence-ms: 1500
+  silence-ms: 750
 
 search:
   enabled: true            # false: no tools sent, behaviour as before
-  mode: api                # api | browser (browser: local POST /search server, see below)
+  mode: browser                # api | browser (ignored when backend is exa/tavily/ddg/auto)
   browser:
     url: http://localhost:9002
-  backend: duckduckgo      # api mode only: duckduckgo (keyless) | exa (requires search.api-key)
-  timeout-ms: 10000
+  web-search:
+    url: http://localhost:9004
+  backend: exa      # exa | tavily | ddg | auto -> web-search service (9004); browser -> 9002
+  timeout-ms: 20000
   max-results: 5
   browser-cooldown-ms: 3600000   # api non-200 -> browser only for this long (default 1h); in-memory only
-  # api-key: ""            # never hard-code a real key here; use SEARCH_API_KEY env
+  api-key: "${EXA_API_KEY}"  # env placeholder, expanded by Config (priority: -Dsearch.apiKey > EXA_API_KEY > YAML > default)

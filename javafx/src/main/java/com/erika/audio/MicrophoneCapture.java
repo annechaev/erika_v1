@@ -20,14 +20,14 @@ import java.util.logging.Logger;
 
 /**
  * Streaming microphone capture, normalized to 16 kHz/mono/16-bit
- * little-endian PCM (the Vosk format).
+ * little-endian PCM (the Sado streaming format).
  *
  * <p>Windows mixers are unreliable here: {@code isLineSupported()} may return
  * {@code true} for a format that {@code getLine()} then rejects, and devices
  * rarely expose exactly 16 kHz/mono. So {@link #openLine()} tries each
  * candidate inside try/catch and falls back to the device's native format;
  * whatever comes in is then decoded and resampled/conversion to the target
- * format in {@link #convert} — byte order never reaches Vosk.
+ * format in {@link #convert} — byte order never reaches the recognizer.
  *
  * <p>Audio is read in small chunks ({@link Config#streamChunkBytes()}) and
  * passed immediately to the consumer — without buffering in memory.
@@ -127,7 +127,7 @@ public final class MicrophoneCapture implements AutoCloseable {
      * Open a capture line using a format the device actually advertises.
      *
      * <p>Enumerates {@link Mixer#getTargetLineInfo()} formats instead of
-     * hardcoding one (e.g. 44.1 kHz/stereo) and prefers the Vosk format
+     * hardcoding one (e.g. 44.1 kHz/stereo) and prefers the target format
      * (16 kHz / 16-bit / mono); the closest advertised PCM format is used
      * otherwise, and whatever arrives is converted in {@link #convert}.
      * {@code LineUnavailableException} (line still busy from a previous
@@ -357,7 +357,7 @@ public final class MicrophoneCapture implements AutoCloseable {
             if (f.getSampleRate() == Config.SAMPLE_RATE && f.getChannels() == 1
                     && f.getSampleSizeInBits() == 16 && !f.isBigEndian()
                     && f.getEncoding() == AudioFormat.Encoding.PCM_SIGNED) {
-                return null; // already Vosk format
+                return null; // already target format
             }
             return new Converter(f);
         }
