@@ -1,6 +1,7 @@
 package com.erika.services;
 
-import com.erika.Config;
+import com.erika.config.ErikaProperties;
+
 import com.erika.dto.JsonConfig;
 import com.erika.dto.SearchDtos;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -78,13 +79,13 @@ public final class SearchService {
     }
 
     public SearchService() {
-        this(Config.searchMode(), Config.searchBackend(), DUCKDUCKGO_HTML,
-                DUCKDUCKGO_LITE, Config.searchBrowserUrl(), Config.webSearchUrl(),
-                Config.searchBrowserCooldownMs(), Config.searchMaxResults(),
-                Config.searchTimeoutMs());
+        this(ErikaProperties.INSTANCE.search.mode, ErikaProperties.INSTANCE.search.backend, DUCKDUCKGO_HTML,
+                DUCKDUCKGO_LITE, ErikaProperties.browserSearchUrl(), ErikaProperties.webSearchUrl(),
+                ErikaProperties.INSTANCE.search.browserCooldownMs, ErikaProperties.INSTANCE.search.maxResults,
+                ErikaProperties.INSTANCE.search.timeoutMs);
     }
 
-    /** Test constructor: explicit endpoints/mode instead of reading Config.
+    /** Test constructor: explicit endpoints/mode instead of reading ErikaProperties.
      *  webSearchUrl=null -> direct Exa/DuckDuckGo APIs (legacy behaviour). */
     public SearchService(String mode, String backend, String apiUrl, String apiLiteUrl,
                          String browserUrl, String webSearchUrl,
@@ -225,7 +226,7 @@ public final class SearchService {
     }
 
     private boolean isWebSearchBackend() {
-        return Config.isWebSearchBackend(backend);
+        return ErikaProperties.isWebSearchBackend(backend);
     }
 
     private boolean useWebSearchService() {
@@ -435,7 +436,7 @@ public final class SearchService {
     // ---- Exa (API key via SEARCH_API_KEY) ----
 
     private ApiResult searchExa(String query) throws IOException, InterruptedException {
-        String apiKey = Config.searchApiKey();
+        String apiKey = ErikaProperties.INSTANCE.search.apiKey;
         if (apiKey == null) {
             // Not an HTTP response: no status, no browser fallback / cooldown.
             System.out.println("[search] backend=exa requires SEARCH_API_KEY; skipping");

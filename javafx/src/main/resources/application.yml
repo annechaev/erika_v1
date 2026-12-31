@@ -1,40 +1,42 @@
 # Erika configuration. Priority: -D system property > environment variable
-# > this file > built-in default (see Config.java).
+# > this file > built-in default (see Config.java / ConfigBinder).
 # If this file is missing or unreadable, built-in defaults are used.
+# Legacy top-level sections (ai:, tts:, stt:, session:, search:) still work
+# as fallback; new values live under erika.*.
 
-tts:
-  schema: http
-  host: localhost
-  port: 9001
-  timeout-ms: 30000
-
-ai:
-  url: http://127.0.0.1:9931
-  model: gemma4-e4b
-  timeout-ms: 60000
-  max-tokens: 512
-  temperature: 1
-  debug-log: false           # true: LangChain4j logs AI requests/responses (debug only)
-  history-max-pairs: 3       # dialog history: keep all system messages + last N user/assistant pairs
-
-stt:
-  # Sado-only STT (remote sidecar, see docker-compose.yml)
-  sado-url: http://localhost:7272
-  sado-lang: ru
-  # sado-api-key: ""       # only if the sidecar runs with SADO_API_KEYS; prefer SADO_API_KEY env
-
-session:
-  silence-ms: 750
-
-search:
-  enabled: true            # false: no tools sent, behaviour as before
-  mode: browser                # api | browser (ignored when backend is exa/tavily/ddg/auto)
-  browser:
-    url: http://localhost:9002
-  web-search:
-    url: http://localhost:9004
-  backend: exa      # exa | tavily | ddg | auto -> web-search service (9004); browser -> 9002
-  timeout-ms: 20000
-  max-results: 5
-  browser-cooldown-ms: 3600000   # api non-200 -> browser only for this long (default 1h); in-memory only
-  api-key: "${EXA_API_KEY}"  # env placeholder, expanded by Config (priority: -Dsearch.apiKey > EXA_API_KEY > YAML > default)
+erika:
+  ai:
+    url: http://127.0.0.1:9931
+    model: gemma4-e4b
+    timeout-ms: 60000
+    max-tokens: 512
+    temperature: 1
+    debug-log: false           # true: LangChain4j logs AI requests/responses (debug only)
+    history-max-pairs: 3       # dialog history: keep all system messages + last N user/assistant pairs
+  tts:
+    schema: http
+    host: localhost
+    port: 9001
+    timeout-ms: 30000
+  stt:
+    # Sado-only STT (remote sidecar, see docker-compose.yml)
+    sado-url: http://localhost:7272
+    sado-lang: ru
+    # sado-api-key: ""       # only if the sidecar runs with SADO_API_KEYS; prefer SADO_API_KEY env
+  session:
+    silence-ms: 1000
+    chunk-ms: 30
+  search:
+    enabled: true            # false: no tools sent, behaviour as before
+    mode: browser                # api | browser (ignored when backend is exa/tavily/ddg/auto)
+    browser:
+      url: http://localhost:9002
+    web-search:
+      url: http://localhost:9004
+    backend: exa      # exa | tavily | ddg | auto -> web-search service (9004); browser -> 9002
+    timeout-ms: 20000
+    max-results: 5
+    browser-cooldown-ms: 3600000   # api non-200 -> browser only for this long (default 1h); in-memory only
+    api-key: "${EXA_API_KEY}"  # env placeholder, expanded by ConfigBinder (priority: -Dsearch.apiKey > EXA_API_KEY > YAML > default)
+  wake:
+    enabled: true

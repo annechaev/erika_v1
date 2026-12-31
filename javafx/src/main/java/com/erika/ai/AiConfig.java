@@ -1,6 +1,7 @@
 package com.erika.ai;
 
-import com.erika.Config;
+import com.erika.config.ErikaProperties;
+
 import com.erika.services.SearchService;
 import dev.langchain4j.data.message.SystemMessage;
 import dev.langchain4j.model.chat.ChatModel;
@@ -31,20 +32,20 @@ public final class AiConfig {
     private AiConfig() {}
 
     public static ChatModel chatModel() {
-        String base = Config.aiUrl();
+        String base = ErikaProperties.INSTANCE.ai.url;
         if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
         return OpenAiChatModel.builder()
                 .baseUrl(base + "/v1")
                 .apiKey("not-needed") // llama-server is local and unauthenticated
-                .modelName(Config.aiModel())
-                .temperature(Config.aiTemperature())
-                .maxTokens(Config.aiMaxTokens())
-                .timeout(Duration.ofMillis(Config.aiTimeoutMs()))
+                .modelName(ErikaProperties.INSTANCE.ai.model)
+                .temperature(ErikaProperties.INSTANCE.ai.temperature)
+                .maxTokens(ErikaProperties.INSTANCE.ai.maxTokens)
+                .timeout(Duration.ofMillis(ErikaProperties.INSTANCE.ai.timeoutMs))
                 // One retry: transient local-server hiccups; Stop interrupts the
                 // caller thread, so retries cannot outlive the session wait.
                 .maxRetries(1)
-                .logRequests(Config.aiDebugLog())
-                .logResponses(Config.aiDebugLog())
+                .logRequests(ErikaProperties.INSTANCE.ai.debugLog)
+                .logResponses(ErikaProperties.INSTANCE.ai.debugLog)
                 // No first-class builder option for this; customParameters are
                 // forwarded verbatim into the request body. Gemma 4 must not burn
                 // the whole max_tokens budget on reasoning_content.
@@ -61,12 +62,12 @@ public final class AiConfig {
     public static Assistant assistant(SearchService search, java.util.function.Consumer<String> status) {
         // Seed the system prompt into memory once; do NOT also call
         // .systemMessage(...) here, or it would be re-added on every chat().
-        HistoryChatMemory memory = new HistoryChatMemory("main", Config.aiHistoryMaxPairs());
+        HistoryChatMemory memory = new HistoryChatMemory("main", ErikaProperties.INSTANCE.ai.historyMaxPairs);
         memory.add(SystemMessage.from(SYSTEM_PROMPT));
         var builder = AiServices.builder(Assistant.class)
                 .chatModel(chatModel())
                 .chatMemory(memory);
-        if (Config.searchEnabled()) {
+        if (ErikaProperties.INSTANCE.search.enabled) {
             builder.tools(new SearchTools(search, status));
         }
         return builder.build();
@@ -83,7 +84,7 @@ public final class AiConfig {
     /** Liveness check for the startup status line: GET /health, 200 = OK. */
     public static boolean ping() {
         try {
-            String base = Config.aiUrl();
+            String base = ErikaProperties.INSTANCE.ai.url;
             if (base.endsWith("/")) base = base.substring(0, base.length() - 1);
             HttpRequest req = HttpRequest.newBuilder(URI.create(base + "/health"))
                     .timeout(Duration.ofSeconds(5)).GET().build();

@@ -1,6 +1,7 @@
 package com.erika.stt;
 
-import com.erika.Config;
+import com.erika.config.ErikaProperties;
+
 import com.erika.dto.JsonConfig;
 import com.erika.dto.SadoDtos;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -62,15 +63,15 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
 
     /** Connects, does the HTTP Upgrade handshake and waits for {@code ready}. */
     public static SadoClient connect() throws Exception {
-        String base = Config.sadoUrl();
-        String lang = Config.sadoLang();
-        String key = Config.sadoApiKey();
+        String base = ErikaProperties.sadoUrl();
+        String lang = ErikaProperties.INSTANCE.stt.sadoLang;
+        String key = ErikaProperties.INSTANCE.stt.sadoApiKey;
         URI http = URI.create(base);
         String host = http.getHost();
         int port = http.getPort() > 0 ? http.getPort() : (http.getScheme().equals("https") ? 443 : 80);
         StringBuilder path = new StringBuilder("/v1/stream")
                 .append("?lang=").append(encode(lang))
-                .append("&encoding=pcm_s16le&sample_rate=").append(Config.SAMPLE_RATE);
+                .append("&encoding=pcm_s16le&sample_rate=").append(ErikaProperties.SAMPLE_RATE);
         if (key != null && !key.isBlank()) path.append("&token=").append(encode(key));
 
         java.net.Socket sock = new java.net.Socket();
@@ -287,7 +288,7 @@ public final class SadoClient implements StreamingRecognizer, AutoCloseable {
             HttpClient http = HttpClient.newBuilder()
                     .connectTimeout(java.time.Duration.ofSeconds(3)).build();
             HttpResponse<String> r = http.send(
-                    HttpRequest.newBuilder(URI.create(Config.sadoUrl() + "/healthz"))
+                    HttpRequest.newBuilder(URI.create(ErikaProperties.sadoUrl() + "/healthz"))
                             .timeout(java.time.Duration.ofSeconds(3)).GET().build(),
                     HttpResponse.BodyHandlers.ofString());
             return r.statusCode() == 200;

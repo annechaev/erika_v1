@@ -1,5 +1,7 @@
 package com.erika;
 
+import com.erika.config.ErikaProperties;
+
 import com.erika.ai.AiConfig;
 import com.erika.services.SessionService;
 import com.erika.services.TtsService;
@@ -59,24 +61,24 @@ public final class App extends Application {
         Thread ttsPing = new Thread(() -> {
             boolean ok = tts.ping();
             Platform.runLater(() -> ttsStatus.setText(ok
-                    ? "TTS: connected (" + Config.ttsHost() + ":" + Config.ttsPort() + ")"
-                    : "TTS: server unavailable — start it with `docker compose up --build` (or python ../python/tts_server.py), address: " + Config.ttsUrl()));
+                    ? "TTS: connected (" + ErikaProperties.ttsHost() + ":" + ErikaProperties.ttsPort() + ")"
+                    : "TTS: server unavailable — start it with `docker compose up --build` (or python ../python/tts_server.py), address: " + ErikaProperties.ttsUrl()));
         }, "tts-ping");
         ttsPing.setDaemon(true);
         ttsPing.start();
         Thread aiPing = new Thread(() -> {
             boolean ok = AiConfig.ping();
             Platform.runLater(() -> aiStatus.setText(ok
-                    ? "AI (local): connected (" + Config.aiUrl() + ")"
-                    : "AI (local): server unavailable — address: " + Config.aiUrl()));
+                    ? "AI (local): connected (" + ErikaProperties.INSTANCE.ai.url + ")"
+                    : "AI (local): server unavailable — address: " + ErikaProperties.INSTANCE.ai.url));
         }, "ai-ping");
         aiPing.setDaemon(true);
         aiPing.start();
         Thread sadoPing = new Thread(() -> {
             boolean ok = SadoClient.ping();
             Platform.runLater(() -> sadoStatus.setText(ok
-                    ? "Sado: connected (" + Config.sadoUrl() + ")"
-                    : "Sado: server unavailable — start it with `docker compose up -d sado-stt`, address: " + Config.sadoUrl()));
+                    ? "Sado: connected (" + ErikaProperties.sadoUrl() + ")"
+                    : "Sado: server unavailable — start it with `docker compose up -d sado-stt`, address: " + ErikaProperties.sadoUrl()));
         }, "sado-ping");
         sadoPing.setDaemon(true);
         sadoPing.start();
