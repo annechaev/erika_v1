@@ -1,6 +1,7 @@
 package com.erika.clients;
 
-import com.erika.Config;
+import com.erika.config.ErikaProperties;
+
 import com.erika.dto.JsonConfig;
 import com.erika.dto.TtsDtos;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -51,7 +52,7 @@ public final class TtsClient {
             req = JSON.writeValueAsString(m);
         } catch (JsonProcessingException e) { throw new IOException("Failed to serialize TTS request", e); }
         System.out.println("[tts] request: text length=" + text.length()
-                + ", address=" + Config.ttsHost() + ":" + Config.ttsPort());
+                + ", address=" + ErikaProperties.ttsHost() + ":" + ErikaProperties.ttsPort());
         try (Socket s = open()) {
             writeLine(s, req);
             InputStream in = s.getInputStream();
@@ -79,17 +80,17 @@ public final class TtsClient {
 
     private Socket open() throws Exception {
         Socket s = new Socket();
-        String host = Config.ttsHost();
-        int port = Config.ttsPort();
+        String host = ErikaProperties.ttsHost();
+        int port = ErikaProperties.ttsPort();
         try {
             s.connect(new InetSocketAddress(host, port), 3000);
         } catch (java.net.ConnectException e) {
             throw new IllegalStateException(
                     "TTS server is unavailable: " + host + ":" + port
                             + " — start it with `docker compose up --build`"
-                            + " (or python tts_server.py) and check the address: " + Config.ttsUrl(), e);
+                            + " (or python tts_server.py) and check the address: " + ErikaProperties.ttsUrl(), e);
         }
-        s.setSoTimeout(Config.ttsTimeoutMs());
+        s.setSoTimeout(ErikaProperties.INSTANCE.tts.timeoutMs);
         s.setTcpNoDelay(true);
         return s;
     }
